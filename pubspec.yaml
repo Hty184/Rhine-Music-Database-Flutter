@@ -84,9 +84,6 @@ flutter:
   assets:
     - Assets/animation/
     - Assets/fonts/
-    # scripts/build-android.cjs 生成的运行时资源与第三方许可证。
-    # 仅复制文件不会进入 flutter_assets，必须显式声明生成目录。
-    - assets/
     - third_party/Flick/assets/autoeq/
     - Resources/
     # 平台 descriptor（schemaVersion 2，Qt ProviderRegistry 的真值文件）。

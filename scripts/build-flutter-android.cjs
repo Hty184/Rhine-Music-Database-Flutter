@@ -509,23 +509,10 @@ try {
     const apk = path.join(apkDirectory, `app-arm64-v8a-${debug ? 'debug' : 'release'}.apk`);
     assertFile(apk, 'Flutter 构建结束但没有找到 arm64-v8a 分片 APK。');
 
-    // package-resources.cjs 把运行时资源及许可证写进 assets/，但 Flutter 只打包
-    // pubspec.yaml 显式声明的目录。直接检查 APK，避免“复制成功”却漏包的假阳性。
-    const jar = path.join(javaHome, 'bin', process.platform === 'win32' ? 'jar.exe' : 'jar');
-    const listing = spawnSync(jar, ['tf', apk], { encoding: 'utf8', maxBuffer: 16 << 20 });
-    if (listing.status !== 0) {
-        throw new Error(`无法用 JDK jar 检查 APK 资源：${listing.stderr || listing.error || listing.status}`);
-    }
-    const entries = new Set(listing.stdout.split(/\r?\n/).map((entry) => entry.trim()));
-    const missingAssets = [
-        'assets/flutter_assets/assets/FFmpeg-LICENSE',
-        'assets/flutter_assets/assets/NOTICE',
-    ].filter((entry) => !entries.has(entry));
-    if (missingAssets.length > 0) {
-        throw new Error(
-            `APK 缺少 ${missingAssets.join(', ')}；请确认 pubspec.yaml 的 flutter.assets 包含 assets/。`,
-        );
-    }
+    // Qt/Android.cmake 把 output/android-resources 编进应用 native 库的 qrc，
+    // Gradle 另外把 MusicBridge 直接放进 APK assets。两条路径都不是 flutter_assets；
+    // 用同一脚本核对直接条目，以及 native 库内嵌许可证/清单的完整字节。
+    run(process.execPath, ['scripts/verify-android-resources.cjs', apk, javaHome], { env: environment });
 
     // 从产物本身确认"只有 arm64-v8a"：分 ABI 后 AGP 按 .so 目录切分片，依赖里混进别的 ABI
     // 就会多出分片。查目录有没有残留文件会误判历史产物，所以直接读 APK 的 native-code。
