@@ -1,5 +1,16 @@
 # RHINE MUSIC DATABASE
 
+> **Android 适配分支 · 中文说明入口**
+>
+> 本分支以 Android 为发布目标（Flutter 入口 + 行动模式 Flutter LiteMode + 驻派模式 Qt FullMode），包含可替换的空间渲染器（Off / Apple 风格 / Sony 风格 / Studio 中性；风格化参数 HRTF 模拟，非 Apple/Sony 官方渲染器或算法）。
+>
+> **Android 当前不提供本地音乐扫描**，实际可用音源为**塞壬唱片**（内置）与**网易云音乐、QQ 音乐、酷狗音乐、波点音乐**（插件市场插件）。
+>
+> - 安装与更新、首次启动/权限/登录、空间渲染器与验证状态：[中文说明 README-zh.md](./README-zh.md)
+> - 更新日志与 APK 校验信息：[RELEASE-NOTES.md](./RELEASE-NOTES.md)
+>
+> 下文部分内容沿用上游/跨平台 README 描述；Android 实际能力、音源范围与验证边界以中文说明为准。
+
 [Flutter repo](https://github.com/Rhine-Music-Database/Rhine-Music-Database-Flutter)
 
 **基于莱茵生命终端的音乐面板**
