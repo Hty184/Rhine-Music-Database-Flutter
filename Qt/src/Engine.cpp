@@ -28,7 +28,7 @@
 #if !RHINE_MOBILE
 #include "../tests/TransitionTestTrack.h"
 #endif
-#if defined(Q_OS_IOS) || defined(Q_OS_MACOS) || defined(Q_OS_WIN)
+#if defined(Q_OS_IOS) || defined(Q_OS_MACOS) || defined(Q_OS_WIN) || defined(Q_OS_ANDROID)
 #include "render/HudDirtyRect.h"
 #include "render/HudLayers.h"
 #endif
@@ -188,9 +188,14 @@ Engine::Engine(QString path, bool offline, QObject *parent, PlaybackConnection *
     // 呈现层出一帧。不能靠"继续出帧等到期"：引擎静止时根本没有下一帧。
     m_admissionScheduler.setHandler([this](const QString &key, quint64 generation) {
         if (m_admission.expire(key, generation, clock.elapsed())) {
-#ifdef Q_OS_WIN
-            // Windows can present the cached scene in either layout without another engine step.
-            // At capacity, refresh every retained entry in case this admission evicted an older key.
+#if defined(Q_OS_WIN) || defined(Q_OS_ANDROID)
+            // Windows / Android both present the cached scene in either layout without another
+            // engine step (default QQuickWindow). The expiry handler reloads the full snapshot
+            // only at capacity (an admission may have evicted an older key); otherwise only the
+            // expired key's admitted flag changed, so update just that entry. Without this the
+            // requestSceneContent() sync below would still read admitted=false and skip the new
+            // cover texture, and on a static page the following step would not request another
+            // render either.
             const bool refreshAll = m_admission.admittedCount() == RhineRender::MusicTextureAdmission::MaxAdmitted;
             if (!refreshAll) {
                 if (auto it = m_musicTextureSnapshot.find(key); it != m_musicTextureSnapshot.end()) {
@@ -830,7 +835,7 @@ void Engine::setVisible(bool value) {
         m_hudRevision.fetch_add(1, std::memory_order_relaxed);
         // 重新显示时纹理可能已经被丢弃，命令流没有差异也必须整块重画。
         m_hudDirtyFull = true;
-#if defined(Q_OS_IOS) || defined(Q_OS_MACOS) || defined(Q_OS_WIN)
+#if defined(Q_OS_IOS) || defined(Q_OS_MACOS) || defined(Q_OS_WIN) || defined(Q_OS_ANDROID)
         m_hudStaticChanged = true;
         m_hudDynamicChanged = true;
         m_hudStaticDirtyFull = true;
@@ -1010,7 +1015,7 @@ void Engine::tick() {
     // 现在算出来的中间状态会被直接覆盖——这部分 CPU 在任何一帧上都看不到。
     const bool compact = compactLayout();
     m_waitingForScene = false;
-#ifdef Q_OS_WIN
+#if defined(Q_OS_WIN) || defined(Q_OS_ANDROID)
     const bool limitHudTicks = true;
 #else
     const bool limitHudTicks = compact;
@@ -2794,7 +2799,7 @@ void Engine::step(double time) {
     }
     auto commands = object["commands"].toArray();
     bool hudChanged = true;
-#if defined(Q_OS_IOS) || defined(Q_OS_MACOS) || defined(Q_OS_WIN)
+#if defined(Q_OS_IOS) || defined(Q_OS_MACOS) || defined(Q_OS_WIN) || defined(Q_OS_ANDROID)
     // 只比对一次：hudDirtyRect 内部的「公共前缀 + 公共后缀」顺带就能判出「逐条相同」，
     // 不必再跑一遍 `commands != m_commands` 的深比较——那是同一条命令流的第二遍遍历。
     const double stageWidth = m_height > 0 ? m_width / (m_height / 1080) : 1920;
@@ -2875,7 +2880,7 @@ void Engine::step(double time) {
         // 整页换内容：局部重绘会留下上一页的残影，强制整窗且必须发一次更新。
         hudChanged = true;
         m_hudDirtyFull = true;
-#if defined(Q_OS_IOS) || defined(Q_OS_MACOS) || defined(Q_OS_WIN)
+#if defined(Q_OS_IOS) || defined(Q_OS_MACOS) || defined(Q_OS_WIN) || defined(Q_OS_ANDROID)
         // 换页时静态前缀也变了（主题色、导航选中态、footer 文案），两层都整块重画。
         m_hudStaticChanged = true;
         m_hudDynamicChanged = true;
@@ -2887,14 +2892,17 @@ void Engine::step(double time) {
         ++m_hudUpdates;
         m_hudRevision.fetch_add(1, std::memory_order_relaxed);
     }
-#if defined(Q_OS_WIN) || defined(Q_OS_DARWIN)
+#if defined(Q_OS_WIN) || defined(Q_OS_DARWIN) || defined(Q_OS_ANDROID)
+    // 全屏模式也要补这一帧：Android 文档 §4.4「封面到达要补一帧」。旧版
+    // Android 全屏走自管呈现时有单独的封面刷新钩子；统一到默认 QQuickWindow 后
+    // 只剩 compact 条件，晚到的封面在 hudChanged 为假的帧上会一直不刷。
     const bool hudArtworkChanged = coverArrived;
 #else
     const bool hudArtworkChanged = compact && coverArrived;
 #endif
     if (hudArtworkChanged) {
         m_hudDirtyFull = true;
-#if defined(Q_OS_IOS) || defined(Q_OS_MACOS) || defined(Q_OS_WIN)
+#if defined(Q_OS_IOS) || defined(Q_OS_MACOS) || defined(Q_OS_WIN) || defined(Q_OS_ANDROID)
         // 封面像素可以在命令不变时到达。封面只出现在动态层。
         m_hudDynamicChanged = true;
 #endif
@@ -2909,6 +2917,11 @@ void Engine::step(double time) {
 #ifdef Q_OS_WIN
     // Both presentation paths receive HUD changes independently via hudUpdated.
     const bool refreshScene = visualChanged || layerNeedsDraw;
+#elif defined(Q_OS_ANDROID)
+    // Android 走 Qt 默认 QQuickWindow 呈现，HUD 经 hudUpdated 独立重绘，不再借
+    // 3D 场景更新来出帧；只有 3D 自身变化才抬 sceneRevision。详情淡入的 grace
+    // 保留（与过渡期同为 1200ms），避免无真机验证时改变详情页的过渡观感。
+    const bool refreshScene = visualChanged || layerNeedsDraw || (!compact && m_detailGrace);
 #else
     const bool refreshScene = visualChanged || layerNeedsDraw || (!compact && (hudChanged || m_detailGrace));
 #endif

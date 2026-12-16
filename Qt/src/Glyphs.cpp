@@ -721,6 +721,10 @@ void Glyphs::renderCommands(QPainter &c, const QJsonArray &commands, std::functi
 #elif defined(Q_OS_MACOS) || defined(Q_OS_WIN)
         return value.isEmpty() ? qEnvironmentVariable("RHINE_HUD_DIRTY_RECT") != QLatin1String("0")
                                : value == QLatin1String("1");
+#elif defined(Q_OS_ANDROID)
+        // Android 也走共享的脏区重绘（见 Engine/Hud 的 Q_OS_ANDROID 门控）：与文档契约
+        // 一致，默认开启，RHINE_HUD_CULL=0 可关。整窗重画时没有裁剪区，预筛自然无命中。
+        return value.isEmpty() || value != QLatin1String("0");
 #else
         return value == QLatin1String("1");
 #endif

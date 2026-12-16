@@ -15,8 +15,9 @@
 #ifdef Q_OS_DARWIN
 #include "render/MetalRenderDiagnostics.h"
 #endif
-#if defined(Q_OS_IOS) || defined(Q_OS_MACOS) || defined(Q_OS_WIN)
+#if defined(Q_OS_IOS) || defined(Q_OS_MACOS) || defined(Q_OS_WIN) || defined(Q_OS_ANDROID)
 #include "render/HudPaintStats.h"
+#include "render/HudUploadTexture.h"
 #endif
 #include <QCoreApplication>
 #include <QDesktopServices>
@@ -385,7 +386,7 @@ void FrameProfiler::collectStep() {
         stream << ',' << layer.totalMs << ',' << layer.beginMs << ',' << layer.syncMs << ',' << layer.recordMs
                << ',' << layer.submitMs;
     }
-#if defined(Q_OS_IOS) || defined(Q_OS_MACOS) || defined(Q_OS_WIN)
+#if defined(Q_OS_IOS) || defined(Q_OS_MACOS) || defined(Q_OS_WIN) || defined(Q_OS_ANDROID)
     const auto &hudPaint = RhineRender::hudPaintStats();
     stream << ',' << hudPaint.paints.load(std::memory_order_relaxed) << ','
            << hudPaint.dirtyPixels.load(std::memory_order_relaxed) << ','
@@ -603,7 +604,7 @@ void FrameProfiler::sample() {
     m_metrics.insert("latestSubmitCpuMs", submitNs.load(std::memory_order_relaxed) / 1000000.);
     // HUD 局部重绘账本：本窗口内实际重画了多少像素。`hudDirtyPercent` 接近 100
     // 就说明命令流整屏都在变（局部重绘无效），远小于 100 才是这条优化在起作用。
-#if defined(Q_OS_IOS) || defined(Q_OS_MACOS) || defined(Q_OS_WIN)
+#if defined(Q_OS_IOS) || defined(Q_OS_MACOS) || defined(Q_OS_WIN) || defined(Q_OS_ANDROID)
     {
         auto &hud = RhineRender::hudPaintStats();
         const quint64 hudPaints = hud.paints.exchange(0, std::memory_order_relaxed);
@@ -615,6 +616,16 @@ void FrameProfiler::sample() {
         m_metrics.insert("hudDirtyPercent", hudCanvas > 0 ? 100. * double(hudDirty) / double(hudCanvas) : 0.);
         // 相交预筛命中率：滑列表时静态画面一条都没动，这个数应该很高。
         m_metrics.insert("hudCullPercent", cullSeen > 0 ? 100. * double(cullSkip) / double(cullSeen) : 0.);
+        // 纹理上传账本：局部重绘省下的像素是否真的只上传了子区域。`hudUploadPercent`
+        // 对齐 hudDirtyPercent 的口径（上传字节 / 整张画布字节），接近 100 说明每次
+        // 仍在整块重传；`hudUploads` 是窗口内 uploadTexture 调用次数（分层时两层各算一次）。
+        auto &upload = RhineRender::hudUploadCounters();
+        const quint64 hudUploads = upload.uploads.exchange(0, std::memory_order_relaxed);
+        const quint64 hudUploadBytes = upload.bytes.exchange(0, std::memory_order_relaxed);
+        m_metrics.insert("hudUploads", qulonglong(hudUploads));
+        m_metrics.insert("hudUploadBytes", qulonglong(hudUploadBytes));
+        m_metrics.insert("hudUploadPercent",
+                         hudCanvas > 0 ? 100. * double(hudUploadBytes) / (double(hudCanvas) * 4.) : 0.);
     }
 #endif
     m_metrics.insert("gpuTimeMs", resources.value("gpuTimeMs"));
