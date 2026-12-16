@@ -14,10 +14,11 @@
 //   * 子模块未初始化          → 跳过（初始化由文档/CI 的 submodule update 负责，
 //     后续 Flutter 构建会因缺 rust_builder 自行失败并给出明确原因）。
 //
-// 还原用 git checkout 而不是 `git apply --reverse`：还原语义交给 git，补丁
-// 文件随后怎么改锚点都不会把半新半旧的文件留在树上；还原后按补丁清单复查
-// git status，确保这些文件干净。文件清单从补丁本身的 diff 头解析，新增补丁
-// 不需要改这里的代码。
+// 还原时补丁触及的文件分两类处理：HEAD 已跟踪的用 git checkout 还原，补丁
+// 新增、HEAD 未跟踪的（如 spatial.rs）直接删除。不能把新增文件传给
+// git checkout：它不认识未跟踪路径，会报 pathspec 错误并中止整次还原。
+// 文件清单从补丁本身的 diff 头解析，新增补丁不需要改这里的代码；还原后按
+// 补丁清单复查 git status，确保这些文件干净。
 //
 // 基线：所有补丁基于 gitlink c6cb115fcff04cad98e45165a8b9cb27aec9bb60 生成。
 // 升级 Flick 时先 `git apply --reverse` 卸掉补丁再升，然后重新固化。
@@ -124,11 +125,22 @@ function restoreFlickPatches(root = path.resolve(__dirname, '..')) {
     if (files.length === 0) {
         return [];
     }
-    const result = git(submodule, ['checkout', '--', ...files]);
-    if (result.status !== 0) {
-        throw new Error(
-            `git checkout 还原 Flick 补丁文件失败：${(result.stderr || result.stdout || '').trim()}`,
-        );
+    const tracked = [];
+    const added = [];
+    for (const file of files) {
+        const known = git(submodule, ['ls-files', '--error-unmatch', '--', file]);
+        (known.status === 0 ? tracked : added).push(file);
+    }
+    if (tracked.length > 0) {
+        const result = git(submodule, ['checkout', '--', ...tracked]);
+        if (result.status !== 0) {
+            throw new Error(
+                `git checkout 还原 Flick 补丁文件失败：${(result.stderr || result.stdout || '').trim()}`,
+            );
+        }
+    }
+    for (const file of added) {
+        fs.rmSync(path.join(submodule, file), { recursive: true, force: true });
     }
     const dirty = git(submodule, ['status', '--porcelain', '--', ...files]);
     if ((dirty.stdout || '').trim().length > 0) {
