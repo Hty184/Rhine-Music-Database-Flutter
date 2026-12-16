@@ -517,7 +517,10 @@ try {
         throw new Error(`无法用 JDK jar 检查 APK 资源：${listing.stderr || listing.error || listing.status}`);
     }
     const entries = new Set(listing.stdout.split(/\r?\n/).map((entry) => entry.trim()));
-    const missingAssets = ['assets/FFmpeg-LICENSE', 'assets/NOTICE'].filter((entry) => !entries.has(entry));
+    const missingAssets = [
+        'assets/flutter_assets/assets/FFmpeg-LICENSE',
+        'assets/flutter_assets/assets/NOTICE',
+    ].filter((entry) => !entries.has(entry));
     if (missingAssets.length > 0) {
         throw new Error(
             `APK 缺少 ${missingAssets.join(', ')}；请确认 pubspec.yaml 的 flutter.assets 包含 assets/。`,
