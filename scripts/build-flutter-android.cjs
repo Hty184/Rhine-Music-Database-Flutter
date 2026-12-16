@@ -509,6 +509,21 @@ try {
     const apk = path.join(apkDirectory, `app-arm64-v8a-${debug ? 'debug' : 'release'}.apk`);
     assertFile(apk, 'Flutter 构建结束但没有找到 arm64-v8a 分片 APK。');
 
+    // package-resources.cjs 把运行时资源及许可证写进 assets/，但 Flutter 只打包
+    // pubspec.yaml 显式声明的目录。直接检查 APK，避免“复制成功”却漏包的假阳性。
+    const jar = path.join(javaHome, 'bin', process.platform === 'win32' ? 'jar.exe' : 'jar');
+    const listing = spawnSync(jar, ['tf', apk], { encoding: 'utf8', maxBuffer: 16 << 20 });
+    if (listing.status !== 0) {
+        throw new Error(`无法用 JDK jar 检查 APK 资源：${listing.stderr || listing.error || listing.status}`);
+    }
+    const entries = new Set(listing.stdout.split(/\r?\n/).map((entry) => entry.trim()));
+    const missingAssets = ['assets/FFmpeg-LICENSE', 'assets/NOTICE'].filter((entry) => !entries.has(entry));
+    if (missingAssets.length > 0) {
+        throw new Error(
+            `APK 缺少 ${missingAssets.join(', ')}；请确认 pubspec.yaml 的 flutter.assets 包含 assets/。`,
+        );
+    }
+
     // 从产物本身确认"只有 arm64-v8a"：分 ABI 后 AGP 按 .so 目录切分片，依赖里混进别的 ABI
     // 就会多出分片。查目录有没有残留文件会误判历史产物，所以直接读 APK 的 native-code。
     // 找不到 aapt2 时只告警：这条是护栏，不该成为本地出包的硬依赖。
