@@ -157,44 +157,47 @@ void main() {
     WidgetTester tester,
   ) async {
     final LiteAudioLink link = _link();
-    addTearDown(link.dispose);
-    await link.load();
-    await tester.runAsync(() async {
-      await LiteAutoEqCatalog.instance.load();
-      await LiteAutoEqCatalog.instance.brands();
-    });
-    await tester.pumpWidget(
-      MaterialApp(home: LiteAudioSettingsPage(link: link)),
-    );
-    await tester.pumpAndSettle();
-    expect(find.text('声学调音和音频链路'), findsOneWidget);
-    expect(find.text('只在当前模式生效'), findsOneWidget);
-    // 引擎区按结构断言：拆分后长句说明文字已移除，标题改成 '播放引擎'，
-    // 三个引擎以 `lite-engine-<name>` 为 key（lite_audio_engine_section.dart:64-85）。
-    expect(find.text('播放引擎'), findsOneWidget);
-    expect(
-      find.byKey(const ValueKey<String>('lite-engine-androidManaged')),
-      findsOneWidget,
-    );
-    expect(
-      find.byKey(const ValueKey<String>('lite-engine-lowLatency')),
-      findsOneWidget,
-    );
-    expect(
-      find.byKey(const ValueKey<String>('lite-engine-usbDac')),
-      findsOneWidget,
-    );
-    // '自动启用 USB DAC' 已随拆分移到 UAC2 页（lite_uac2_page.dart:938 的
-    // lite-uac2-auto-engage 行），不再出现在引擎 tab 上。
-    expect(find.text('点击选择'), findsNothing);
-    await _scrollTo(
-      tester,
-      find.byKey(const ValueKey<String>('lite-uac2-entry')),
-    );
-    expect(
-      find.byKey(const ValueKey<String>('lite-uac2-entry')),
-      findsOneWidget,
-    );
+    try {
+      await link.load();
+      await tester.runAsync(() async {
+        await LiteAutoEqCatalog.instance.load();
+        await LiteAutoEqCatalog.instance.brands();
+      });
+      await tester.pumpWidget(
+        MaterialApp(home: LiteAudioSettingsPage(link: link)),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('声学调音和音频链路'), findsOneWidget);
+      expect(find.text('只在当前模式生效'), findsOneWidget);
+      // 引擎区按结构断言：拆分后长句说明文字已移除，标题改成 '播放引擎'，
+      // 三个引擎以 `lite-engine-<name>` 为 key（lite_audio_engine_section.dart:64-85）。
+      expect(find.text('播放引擎'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey<String>('lite-engine-androidManaged')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('lite-engine-lowLatency')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('lite-engine-usbDac')),
+        findsOneWidget,
+      );
+      // '自动启用 USB DAC' 已随拆分移到 UAC2 页（lite_uac2_page.dart:938 的
+      // lite-uac2-auto-engage 行），不再出现在引擎 tab 上。
+      expect(find.text('点击选择'), findsNothing);
+      await _scrollTo(
+        tester,
+        find.byKey(const ValueKey<String>('lite-uac2-entry')),
+      );
+      expect(
+        find.byKey(const ValueKey<String>('lite-uac2-entry')),
+        findsOneWidget,
+      );
+    } finally {
+      link.dispose();
+    }
   });
 
   testWidgets('failed USB warning stays on the USB engine row', (
@@ -202,41 +205,44 @@ void main() {
   ) async {
     final _Dsp dsp = _Dsp()..failUsb = true;
     final LiteAudioLink link = _link(dsp: dsp);
-    addTearDown(link.dispose);
-    await link.load();
-    final Future<bool> update = link.update(
-      link.config.copyWith(engine: LiteAudioEngine.usbDac),
-    );
-    await tester.pump(const Duration(milliseconds: 100));
-    expect(await update, isFalse);
-    expect(link.config.engine, LiteAudioEngine.androidManaged);
+    try {
+      await link.load();
+      final Future<bool> update = link.update(
+        link.config.copyWith(engine: LiteAudioEngine.usbDac),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(await update, isFalse);
+      expect(link.config.engine, LiteAudioEngine.androidManaged);
 
-    await tester.pumpWidget(
-      MaterialApp(home: LiteAudioSettingsPage(link: link)),
-    );
-    await tester.pumpAndSettle();
-    final Finder warning = find.text('USB 直传尚未激活，请先选择并授权 UAC2 设备');
-    expect(warning, findsOneWidget);
-    expect(
-      find.descendant(
-        of: find.byKey(
-          const ValueKey<String>('lite-engine-usbDac'),
-        ),
-        matching: warning,
-      ),
-      findsOneWidget,
-    );
-    for (final LiteAudioEngine engine in <LiteAudioEngine>[
-      LiteAudioEngine.androidManaged,
-      LiteAudioEngine.lowLatency,
-    ]) {
+      await tester.pumpWidget(
+        MaterialApp(home: LiteAudioSettingsPage(link: link)),
+      );
+      await tester.pumpAndSettle();
+      final Finder warning = find.text('USB 直传尚未激活，请先选择并授权 UAC2 设备');
+      expect(warning, findsOneWidget);
       expect(
         find.descendant(
-          of: find.byKey(ValueKey<String>('lite-engine-${engine.name}')),
+          of: find.byKey(
+            const ValueKey<String>('lite-engine-usbDac'),
+          ),
           matching: warning,
         ),
-        findsNothing,
+        findsOneWidget,
       );
+      for (final LiteAudioEngine engine in <LiteAudioEngine>[
+        LiteAudioEngine.androidManaged,
+        LiteAudioEngine.lowLatency,
+      ]) {
+        expect(
+          find.descendant(
+            of: find.byKey(ValueKey<String>('lite-engine-${engine.name}')),
+            matching: warning,
+          ),
+          findsNothing,
+        );
+      }
+    } finally {
+      link.dispose();
     }
   });
 
@@ -244,221 +250,233 @@ void main() {
     WidgetTester tester,
   ) async {
     final LiteAudioLink link = _link();
-    addTearDown(link.dispose);
-    await link.load();
-    await tester.pumpWidget(
-      MaterialApp(home: LiteAudioSettingsPage(link: link)),
-    );
-    await tester.pumpAndSettle();
-    await _tapTab(tester, 'EQ');
-    expect(find.text('前置放大'), findsOneWidget);
-    expect(find.text('启用均衡器'), findsOneWidget);
-    expect(find.text('低音增强'), findsOneWidget);
-    expect(find.byType(LiteAudioEqGraph), findsOneWidget);
-    await tester.tap(find.text('低音增强'));
-    await tester.pump(const Duration(milliseconds: 100));
-    expect(link.config.eq.enabled, isTrue);
-    expect(link.config.graphicEq.first, 6);
-    await _scrollTo(
-      tester,
-      find.byKey(const ValueKey<String>('lite-tone-low')),
-    );
-    expect(find.byKey(const ValueKey<String>('lite-tone-mid')), findsOneWidget);
-    expect(
-      find.byKey(const ValueKey<String>('lite-tone-high')),
-      findsOneWidget,
-    );
-    await _scrollTo(
-      tester,
-      find.byKey(const ValueKey<String>('lite-graphic-eq-9')),
-    );
-    expect(
-      find.byKey(const ValueKey<String>('lite-graphic-eq-0')),
-      findsOneWidget,
-    );
-    expect(
-      find.byKey(const ValueKey<String>('lite-graphic-eq-9')),
-      findsOneWidget,
-    );
+    try {
+      await link.load();
+      await tester.pumpWidget(
+        MaterialApp(home: LiteAudioSettingsPage(link: link)),
+      );
+      await tester.pumpAndSettle();
+      await _tapTab(tester, 'EQ');
+      expect(find.text('前置放大'), findsOneWidget);
+      expect(find.text('启用均衡器'), findsOneWidget);
+      expect(find.text('低音增强'), findsOneWidget);
+      expect(find.byType(LiteAudioEqGraph), findsOneWidget);
+      await tester.tap(find.text('低音增强'));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(link.config.eq.enabled, isTrue);
+      expect(link.config.graphicEq.first, 6);
+      await _scrollTo(
+        tester,
+        find.byKey(const ValueKey<String>('lite-tone-low')),
+      );
+      expect(find.byKey(const ValueKey<String>('lite-tone-mid')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey<String>('lite-tone-high')),
+        findsOneWidget,
+      );
+      await _scrollTo(
+        tester,
+        find.byKey(const ValueKey<String>('lite-graphic-eq-9')),
+      );
+      expect(
+        find.byKey(const ValueKey<String>('lite-graphic-eq-0')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('lite-graphic-eq-9')),
+        findsOneWidget,
+      );
+    } finally {
+      link.dispose();
+    }
   });
 
   testWidgets('dynamics exposes all compressor and limiter parameters', (
     WidgetTester tester,
   ) async {
     final LiteAudioLink link = _link();
-    addTearDown(link.dispose);
-    await link.load();
-    await tester.pumpWidget(
-      MaterialApp(home: LiteAudioSettingsPage(link: link)),
-    );
-    await tester.pumpAndSettle();
-    await _tapTab(tester, 'Dynamics');
-    expect(find.text('限制器'), findsOneWidget);
-    expect(find.text('启用压缩器'), findsOneWidget);
-    await _scrollTo(
-      tester,
-      find.byKey(const ValueKey<String>('lite-compressor-makeup')),
-    );
-    expect(find.text('补偿增益'), findsOneWidget);
-    await _scrollTo(
-      tester,
-      find.byKey(const ValueKey<String>('lite-limiter-release')),
-    );
-    expect(find.text('阈值'), findsOneWidget);
-    expect(find.text('输入增益'), findsOneWidget);
-    expect(find.text('输出上限'), findsOneWidget);
-    expect(find.text('释放时间'), findsWidgets);
+    try {
+      await link.load();
+      await tester.pumpWidget(
+        MaterialApp(home: LiteAudioSettingsPage(link: link)),
+      );
+      await tester.pumpAndSettle();
+      await _tapTab(tester, 'Dynamics');
+      expect(find.text('限制器'), findsOneWidget);
+      expect(find.text('启用压缩器'), findsOneWidget);
+      await _scrollTo(
+        tester,
+        find.byKey(const ValueKey<String>('lite-compressor-makeup')),
+      );
+      expect(find.text('补偿增益'), findsOneWidget);
+      await _scrollTo(
+        tester,
+        find.byKey(const ValueKey<String>('lite-limiter-release')),
+      );
+      expect(find.text('阈值'), findsOneWidget);
+      expect(find.text('输入增益'), findsOneWidget);
+      expect(find.text('输出上限'), findsOneWidget);
+      expect(find.text('释放时间'), findsWidgets);
+    } finally {
+      link.dispose();
+    }
   });
 
   testWidgets('AutoEQ search applies the exact native parametric profile', (
     WidgetTester tester,
   ) async {
     final LiteAudioLink link = _link();
-    addTearDown(link.dispose);
-    await link.load();
-    await tester.pumpWidget(
-      MaterialApp(home: LiteAudioSettingsPage(link: link)),
-    );
-    await tester.pumpAndSettle();
-    await _tapTab(tester, 'EQ');
-    await _scrollTo(
-      tester,
-      find.byKey(const ValueKey<String>('lite-autoeq-entry')),
-    );
-    await tester.tap(
-      find.byKey(const ValueKey<String>('lite-autoeq-entry')),
-    );
-    for (
-      int attempt = 0;
-      attempt < 20 &&
-          find
-              .byKey(const ValueKey<String>('lite-autoeq-search'))
-              .evaluate()
-              .isEmpty;
-      attempt++
-    ) {
+    try {
+      await link.load();
+      await tester.pumpWidget(
+        MaterialApp(home: LiteAudioSettingsPage(link: link)),
+      );
+      await tester.pumpAndSettle();
+      await _tapTab(tester, 'EQ');
+      await _scrollTo(
+        tester,
+        find.byKey(const ValueKey<String>('lite-autoeq-entry')),
+      );
+      await tester.tap(
+        find.byKey(const ValueKey<String>('lite-autoeq-entry')),
+      );
+      for (
+        int attempt = 0;
+        attempt < 20 &&
+            find
+                .byKey(const ValueKey<String>('lite-autoeq-search'))
+                .evaluate()
+                .isEmpty;
+        attempt++
+      ) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(
+        find.byKey(const ValueKey<String>('lite-autoeq-search')),
+        findsOneWidget,
+      );
+      for (
+        int attempt = 0;
+        attempt < 20 &&
+            !tester
+                .widget<TextField>(
+                  find.byKey(const ValueKey<String>('lite-autoeq-search')),
+                )
+                .enabled!;
+        attempt++
+      ) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(
+        tester
+            .widget<TextField>(
+              find.byKey(const ValueKey<String>('lite-autoeq-search')),
+            )
+            .enabled,
+        isTrue,
+      );
+      await tester.showKeyboard(
+        find.byKey(const ValueKey<String>('lite-autoeq-search')),
+      );
+      await tester.pump();
+      await tester.enterText(
+        find.byKey(const ValueKey<String>('lite-autoeq-search')),
+        'Moondrop Blessing 3',
+      );
+      await tester.pump();
+      expect(
+        tester
+            .widget<TextField>(
+              find.byKey(const ValueKey<String>('lite-autoeq-search')),
+            )
+            .controller!
+            .text,
+        'Moondrop Blessing 3',
+      );
+      await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
-    }
-    expect(
-      find.byKey(const ValueKey<String>('lite-autoeq-search')),
-      findsOneWidget,
-    );
-    for (
-      int attempt = 0;
-      attempt < 20 &&
-          !tester
-              .widget<TextField>(
-                find.byKey(const ValueKey<String>('lite-autoeq-search')),
-              )
-              .enabled!;
-      attempt++
-    ) {
+      final Finder result = find.byKey(
+        const ValueKey<String>('lite-autoeq-result-moondropblessing3'),
+      );
+      expect(result, findsOneWidget);
+      await tester.testTextInput.receiveAction(TextInputAction.search);
       await tester.pump(const Duration(milliseconds: 100));
+      await tester.ensureVisible(result);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(result.hitTestable(), findsOneWidget);
+      final Finder apply = find.byKey(
+        const ValueKey<String>('lite-autoeq-apply-moondropblessing3'),
+      );
+      await tester.ensureVisible(apply);
+      expect(apply.hitTestable(), findsOneWidget);
+      await tester.tap(apply);
+      await tester.pump();
+      expect(
+        tester.widget<LiteTerminalButton>(apply).onPressed,
+        isNull,
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey<String>('lite-autoeq-search')),
+        findsNothing,
+      );
+      for (
+        int attempt = 0;
+        attempt < 20 && link.config.eq.autoEq == null;
+        attempt++
+      ) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(link.config.eq.enabled, isTrue);
+      expect(link.config.eq.autoEq?.id, 'moondropblessing3');
+      expect(link.config.eq.preampDb, link.config.eq.autoEq!.preampDb);
+      expect(link.config.graphicEq, List<double>.filled(10, 0));
+      expect(find.text('Moondrop Blessing 3'), findsOneWidget);
+    } finally {
+      link.dispose();
     }
-    expect(
-      tester
-          .widget<TextField>(
-            find.byKey(const ValueKey<String>('lite-autoeq-search')),
-          )
-          .enabled,
-      isTrue,
-    );
-    await tester.showKeyboard(
-      find.byKey(const ValueKey<String>('lite-autoeq-search')),
-    );
-    await tester.pump();
-    await tester.enterText(
-      find.byKey(const ValueKey<String>('lite-autoeq-search')),
-      'Moondrop Blessing 3',
-    );
-    await tester.pump();
-    expect(
-      tester
-          .widget<TextField>(
-            find.byKey(const ValueKey<String>('lite-autoeq-search')),
-          )
-          .controller!
-          .text,
-      'Moondrop Blessing 3',
-    );
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 100));
-    final Finder result = find.byKey(
-      const ValueKey<String>('lite-autoeq-result-moondropblessing3'),
-    );
-    expect(result, findsOneWidget);
-    await tester.testTextInput.receiveAction(TextInputAction.search);
-    await tester.pump(const Duration(milliseconds: 100));
-    await tester.ensureVisible(result);
-    await tester.pump(const Duration(milliseconds: 100));
-    expect(result.hitTestable(), findsOneWidget);
-    final Finder apply = find.byKey(
-      const ValueKey<String>('lite-autoeq-apply-moondropblessing3'),
-    );
-    await tester.ensureVisible(apply);
-    expect(apply.hitTestable(), findsOneWidget);
-    await tester.tap(apply);
-    await tester.pump();
-    expect(
-      tester.widget<LiteTerminalButton>(apply).onPressed,
-      isNull,
-    );
-    await tester.pumpAndSettle();
-    expect(
-      find.byKey(const ValueKey<String>('lite-autoeq-search')),
-      findsNothing,
-    );
-    for (
-      int attempt = 0;
-      attempt < 20 && link.config.eq.autoEq == null;
-      attempt++
-    ) {
-      await tester.pump(const Duration(milliseconds: 50));
-    }
-    expect(link.config.eq.enabled, isTrue);
-    expect(link.config.eq.autoEq?.id, 'moondropblessing3');
-    expect(link.config.eq.preampDb, link.config.eq.autoEq!.preampDb);
-    expect(link.config.graphicEq, List<double>.filled(10, 0));
-    expect(find.text('Moondrop Blessing 3'), findsOneWidget);
   });
 
   testWidgets('FX tab exposes all nine parameters and convolver interface', (
     WidgetTester tester,
   ) async {
     final LiteAudioLink link = _link();
-    addTearDown(link.dispose);
-    await link.load();
-    await tester.pumpWidget(
-      MaterialApp(home: LiteAudioSettingsPage(link: link)),
-    );
-    await tester.pumpAndSettle();
-    await _tapTab(tester, 'FX');
-    expect(find.text('启用 FX'), findsOneWidget);
-    for (final String title in <String>[
-      // 拆分后文案收短：左右平衡→平衡、节拍倍率→速度、高频阻尼→阻尼、
-      // 滤波频率→滤波、空间大小→空间、湿声混合→混合、立体声宽度→宽度
-      // （lite_audio_fx_section.dart:84-188）。
-      '平衡',
-      '速度',
-      '阻尼',
-      '滤波',
-      '延迟',
-      '空间',
-      '反馈',
-      '宽度',
-    ]) {
-      await _scrollTo(tester, find.text(title));
-      expect(find.text(title), findsOneWidget);
+    try {
+      await link.load();
+      await tester.pumpWidget(
+        MaterialApp(home: LiteAudioSettingsPage(link: link)),
+      );
+      await tester.pumpAndSettle();
+      await _tapTab(tester, 'FX');
+      expect(find.text('启用 FX'), findsOneWidget);
+      for (final String title in <String>[
+        // 拆分后文案收短：左右平衡→平衡、节拍倍率→速度、高频阻尼→阻尼、
+        // 滤波频率→滤波、空间大小→空间、湿声混合→混合、立体声宽度→宽度
+        // （lite_audio_fx_section.dart:84-188）。
+        '平衡',
+        '速度',
+        '阻尼',
+        '滤波',
+        '延迟',
+        '空间',
+        '反馈',
+        '宽度',
+      ]) {
+        await _scrollTo(tester, find.text(title));
+        expect(find.text(title), findsOneWidget);
+      }
+      await _scrollTo(
+        tester,
+        find.byKey(const ValueKey<String>('lite-convolver-mix')),
+      );
+      expect(find.text('卷积脉冲响应'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey<String>('lite-convolver-path')),
+        findsOneWidget,
+      );
+    } finally {
+      link.dispose();
     }
-    await _scrollTo(
-      tester,
-      find.byKey(const ValueKey<String>('lite-convolver-mix')),
-    );
-    expect(find.text('卷积脉冲响应'), findsOneWidget);
-    expect(
-      find.byKey(const ValueKey<String>('lite-convolver-path')),
-      findsOneWidget,
-    );
   });
 
   testWidgets('FX tab exposes spatial renderer choices and disclaimer', (
@@ -467,47 +485,50 @@ void main() {
     await tester.binding.setSurfaceSize(const Size(360, 800));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final LiteAudioLink link = _link();
-    addTearDown(link.dispose);
-    await link.load();
-    await tester.pumpWidget(
-      MaterialApp(home: LiteAudioSettingsPage(link: link)),
-    );
-    await tester.pumpAndSettle();
-    await _tapTab(tester, 'FX');
-    expect(find.text('空间渲染器'), findsOneWidget);
-    for (final String label in <String>[
-      'Off',
-      'Apple 风格',
-      'Sony 风格',
-      'Studio 中性',
-    ]) {
-      expect(find.text(label), findsOneWidget, reason: label);
-    }
-    expect(
-      find.text(
-        '以下为风格化 HRTF 模拟，并非 Apple 或 Sony 官方渲染器/算法，不含厂商闭源数据。',
-      ),
-      findsOneWidget,
-    );
-    final Finder apple = find.byKey(
-      const ValueKey<String>('lite-spatial-renderer-apple'),
-    );
-    await _scrollTo(tester, apple);
-    expect(apple.hitTestable(), findsOneWidget);
-    await tester.tap(apple);
-    await tester.pump(const Duration(milliseconds: 100));
-    expect(link.config.spatialRenderer, LiteSpatialRenderer.apple);
-    await tester.pumpAndSettle();
-    expect(find.text('已选'), findsOneWidget);
+    try {
+      await link.load();
+      await tester.pumpWidget(
+        MaterialApp(home: LiteAudioSettingsPage(link: link)),
+      );
+      await tester.pumpAndSettle();
+      await _tapTab(tester, 'FX');
+      expect(find.text('空间渲染器'), findsOneWidget);
+      for (final String label in <String>[
+        'Off',
+        'Apple 风格',
+        'Sony 风格',
+        'Studio 中性',
+      ]) {
+        expect(find.text(label), findsOneWidget, reason: label);
+      }
+      expect(
+        find.text(
+          '以下为风格化 HRTF 模拟，并非 Apple 或 Sony 官方渲染器/算法，不含厂商闭源数据。',
+        ),
+        findsOneWidget,
+      );
+      final Finder apple = find.byKey(
+        const ValueKey<String>('lite-spatial-renderer-apple'),
+      );
+      await _scrollTo(tester, apple);
+      expect(apple.hitTestable(), findsOneWidget);
+      await tester.tap(apple);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(link.config.spatialRenderer, LiteSpatialRenderer.apple);
+      await tester.pumpAndSettle();
+      expect(find.text('已选'), findsOneWidget);
 
-    final Finder off = find.byKey(
-      const ValueKey<String>('lite-spatial-renderer-off'),
-    );
-    await tester.tap(off);
-    await tester.pump(const Duration(milliseconds: 100));
-    expect(link.config.spatialRenderer, LiteSpatialRenderer.off);
-    await tester.pumpAndSettle();
-    expect(tester.takeException(), isNull);
+      final Finder off = find.byKey(
+        const ValueKey<String>('lite-spatial-renderer-off'),
+      );
+      await tester.tap(off);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(link.config.spatialRenderer, LiteSpatialRenderer.off);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    } finally {
+      link.dispose();
+    }
   });
 
   testWidgets('AutoEQ dialog fits a compact phone viewport', (
@@ -516,103 +537,112 @@ void main() {
     await tester.binding.setSurfaceSize(const Size(360, 800));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final LiteAudioLink link = _link();
-    addTearDown(link.dispose);
-    await link.load();
-    await tester.runAsync(() async {
-      await LiteAutoEqCatalog.instance.load();
-      await LiteAutoEqCatalog.instance.brands();
-    });
-    await tester.pumpWidget(
-      MaterialApp(home: LiteAudioSettingsPage(link: link)),
-    );
-    await tester.pumpAndSettle();
-    await _tapTab(tester, 'EQ');
-    await _scrollTo(
-      tester,
-      find.byKey(const ValueKey<String>('lite-autoeq-entry')),
-    );
-    await tester.tap(
-      find.byKey(const ValueKey<String>('lite-autoeq-entry')),
-    );
-    for (
-      int attempt = 0;
-      attempt < 20 &&
-          find
-              .byKey(const ValueKey<String>('lite-autoeq-search'))
-              .evaluate()
-              .isEmpty;
-      attempt++
-    ) {
-      await tester.pump(const Duration(milliseconds: 100));
+    try {
+      await link.load();
+      await tester.runAsync(() async {
+        await LiteAutoEqCatalog.instance.load();
+        await LiteAutoEqCatalog.instance.brands();
+      });
+      await tester.pumpWidget(
+        MaterialApp(home: LiteAudioSettingsPage(link: link)),
+      );
+      await tester.pumpAndSettle();
+      await _tapTab(tester, 'EQ');
+      await _scrollTo(
+        tester,
+        find.byKey(const ValueKey<String>('lite-autoeq-entry')),
+      );
+      await tester.tap(
+        find.byKey(const ValueKey<String>('lite-autoeq-entry')),
+      );
+      for (
+        int attempt = 0;
+        attempt < 20 &&
+            find
+                .byKey(const ValueKey<String>('lite-autoeq-search'))
+                .evaluate()
+                .isEmpty;
+        attempt++
+      ) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(
+        find.byKey(const ValueKey<String>('lite-autoeq-search')),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
+    } finally {
+      link.dispose();
     }
-    expect(
-      find.byKey(const ValueKey<String>('lite-autoeq-search')),
-      findsOneWidget,
-    );
-    expect(tester.takeException(), isNull);
   });
 
   testWidgets('volume tab explains gain, anti-clipping and manual fade', (
     WidgetTester tester,
   ) async {
     final LiteAudioLink link = _link();
-    addTearDown(link.dispose);
-    await link.load();
-    await tester.pumpWidget(
-      MaterialApp(home: LiteAudioSettingsPage(link: link)),
-    );
-    await tester.pumpAndSettle();
-    await _tapTab(tester, 'Volume');
-    // '补偿增益' 属于 Dynamics tab（`lite-compressor-makeup` 行），不在 Volume。
-    expect(find.text('扩展'), findsOneWidget);
-    expect(find.text('音量增强'), findsOneWidget);
-    expect(find.text('防止削波'), findsOneWidget);
-    await _scrollTo(
-      tester,
-      find.byKey(const ValueKey<String>('lite-fade-duration')),
-    );
-    expect(find.text('暂停时淡入淡出'), findsOneWidget);
+    try {
+      await link.load();
+      await tester.pumpWidget(
+        MaterialApp(home: LiteAudioSettingsPage(link: link)),
+      );
+      await tester.pumpAndSettle();
+      await _tapTab(tester, 'Volume');
+      // '补偿增益' 属于 Dynamics tab（`lite-compressor-makeup` 行），不在 Volume。
+      expect(find.text('扩展'), findsOneWidget);
+      expect(find.text('音量增强'), findsOneWidget);
+      expect(find.text('防止削波'), findsOneWidget);
+      await _scrollTo(
+        tester,
+        find.byKey(const ValueKey<String>('lite-fade-duration')),
+      );
+      expect(find.text('暂停时淡入淡出'), findsOneWidget);
+    } finally {
+      link.dispose();
+    }
   });
 
   testWidgets('UAC2 page covers device format experimental and advanced tabs', (
     WidgetTester tester,
   ) async {
     final LiteAudioLink link = _link();
-    addTearDown(link.dispose);
-    await link.load();
-    await tester.pumpWidget(MaterialApp(home: LiteUac2Page(link: link)));
-    await tester.pumpAndSettle();
-    expect(find.text('USB 音频'), findsWidgets);
-    expect(find.text('设备信息'), findsOneWidget);
-    expect(find.text('未检测到 USB 音频输出'), findsOneWidget);
+    try {
+      await link.load();
+      await tester.pumpWidget(MaterialApp(home: LiteUac2Page(link: link)));
+      await tester.pumpAndSettle();
+      expect(find.text('USB 音频'), findsWidgets);
+      expect(find.text('设备信息'), findsOneWidget);
+      expect(find.text('未检测到 USB 音频输出'), findsOneWidget);
 
-    await _tapTab(tester, '格式');
-    expect(find.text('音频格式'), findsOneWidget);
-    expect(find.text('启用格式控制'), findsOneWidget);
-    expect(find.text('最高质量'), findsOneWidget);
-    expect(find.text('兼容模式'), findsOneWidget);
-    expect(find.text('自定义'), findsOneWidget);
-    expect(find.text('选择“自定义”策略后可编辑'), findsOneWidget);
+      await _tapTab(tester, '格式');
+      expect(find.text('音频格式'), findsOneWidget);
+      expect(find.text('启用格式控制'), findsOneWidget);
+      expect(find.text('最高质量'), findsOneWidget);
+      expect(find.text('兼容模式'), findsOneWidget);
+      expect(find.text('自定义'), findsOneWidget);
+      expect(find.text('选择“自定义”策略后可编辑'), findsOneWidget);
 
-    await _tapTab(tester, '实验');
-    expect(find.text('实验性'), findsOneWidget);
-    expect(find.text('DSD 输出模式'), findsOneWidget);
-    expect(find.text('432 Hz 调音'), findsOneWidget);
-    expect(find.text('DSD 格式'), findsNothing);
+      await _tapTab(tester, '实验');
+      expect(find.text('实验性'), findsOneWidget);
+      expect(find.text('DSD 输出模式'), findsOneWidget);
+      expect(find.text('432 Hz 调音'), findsOneWidget);
+      expect(find.text('DSD 格式'), findsNothing);
 
-    await _tapTab(tester, '高级');
-    expect(find.text('USB 输出策略'), findsOneWidget);
-    expect(find.text('Bit-perfect 策略'), findsOneWidget);
-    expect(find.text('原始流'), findsOneWidget);
-    expect(find.text('自动启用 USB DAC'), findsOneWidget);
-    expect(find.text('缓冲帧数'), findsNothing);
-    expect(find.text('缓冲队列'), findsNothing);
-    expect(find.text('连接超时'), findsNothing);
-    await _scrollTo(
-      tester,
-      find.byKey(const ValueKey<String>('lite-uac2-developer')),
-    );
-    expect(find.text('开发者诊断'), findsOneWidget);
+      await _tapTab(tester, '高级');
+      expect(find.text('USB 输出策略'), findsOneWidget);
+      expect(find.text('Bit-perfect 策略'), findsOneWidget);
+      expect(find.text('原始流'), findsOneWidget);
+      expect(find.text('自动启用 USB DAC'), findsOneWidget);
+      expect(find.text('缓冲帧数'), findsNothing);
+      expect(find.text('缓冲队列'), findsNothing);
+      expect(find.text('连接超时'), findsNothing);
+      await _scrollTo(
+        tester,
+        find.byKey(const ValueKey<String>('lite-uac2-developer')),
+      );
+      expect(find.text('开发者诊断'), findsOneWidget);
+    } finally {
+      link.dispose();
+    }
   });
 
 

@@ -1,3 +1,5 @@
+import 'dart:io' show Platform;
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rhine_music_database/lite/audio/flick/lite_flick_audio_backend.dart';
 import 'package:rhine_music_database/lite/audio/flick/lite_flick_audio_port.dart';
@@ -93,9 +95,12 @@ void main() {
       LiteFlickSource.fromUrl('/music/a.flac').path,
       '/music/a.flac',
     );
+    final String decodedPath = Platform.isWindows
+        ? r'\music\a b.flac'
+        : '/music/a b.flac';
     expect(
       LiteFlickSource.fromUrl('file:///music/a%20b.flac').path,
-      '/music/a b.flac',
+      decodedPath,
     );
     expect(
       LiteFlickSource.fromUrl('https://example.test/a.flac').url,
@@ -197,4 +202,13 @@ class _FakeBackend implements LiteFlickAudioBackend {
 
   @override
   int? getSampleRate() => 48000;
+
+  @override
+  int? getChannels() => 2;
+
+  @override
+  int? getBitDepth() => 24;
+
+  @override
+  int? getBitrate() => 96000;
 }
