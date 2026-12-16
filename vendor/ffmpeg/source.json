@@ -1,0 +1,9 @@
+{
+    "name": "FFmpeg",
+    "version": "9.0.2",
+    "repository": "https://git.ffmpeg.org/ffmpeg.git",
+    "download": "https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz",
+    "sha256": "8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e",
+    "license": "LGPL-2.1-or-later",
+    "purpose": "Qt Multimedia 的 Android FFmpeg 后端（arm64-v8a 共享库，见 scripts/build-ffmpeg-android.cjs）"
+}

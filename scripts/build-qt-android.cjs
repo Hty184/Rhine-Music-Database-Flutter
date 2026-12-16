@@ -4,8 +4,9 @@
 // 和 iOS/桌面不同，Android 的 Qt 6.12 没有公开的预编译包（Qt 在线仓库的 Android
 // 组件只到 6.6.3），所以只能拿自己的源码树交叉编译一份。
 //
-// 顺序：OpenSSL（静态，供 Qt Network 的 TLS）→ qtbase → qtshadertools → qtdeclarative
-// → qtsvg → qtmultimedia。后四个用 qtbase 装出来的 qt.toolchain.cmake 配置。
+// 顺序：OpenSSL（静态，供 Qt Network 与 FFmpeg 的 TLS）→ FFmpeg → qtbase
+// → qtshadertools → qtdeclarative → qtsvg → qtmultimedia。后四个用 qtbase 装出来的
+// qt.toolchain.cmake 配置，qtmultimedia 再从 FFmpeg 前缀部署五个共享库与后端插件。
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -20,9 +21,12 @@ const force = process.argv.includes('--force');
 const jobs = process.env.RHINE_BUILD_JOBS || String(Math.max(4, Math.min(8, os.cpus().length)));
 
 const toolchain = require('./android-toolchain.cjs');
-const { applyQtAndroidPatches, pendingQtAndroidPatches, restoreQtAndroidPatches } = require(
-    './qt-android-patches.cjs',
-);
+const ffmpeg = require('./build-ffmpeg-android.cjs');
+const {
+    applyQtAndroidPatches,
+    pendingQtAndroidPatches,
+    restoreQtAndroidPatches,
+} = require('./qt-android-patches.cjs');
 const sdk = toolchain.sdkRoot();
 const kit = process.env.RHINE_ANDROID_QT || path.resolve('output/dependencies/qt-android');
 const buildRoot = path.resolve('output/qt-android-build');
@@ -122,6 +126,7 @@ function report() {
         ['JDK', `${jdk} (java ${javaMajor(jdk) || '?'})`, gradleJdkOk(jdk)],
     ];
     rows.push(['source openssl', opensslSource, fs.existsSync(path.join(opensslSource, '.extracted'))]);
+    rows.push(...ffmpeg.reportRows({ ndk, openssl: opensslPrefix }));
     for (const name of modules) {
         const directory = sourceDirectory(name);
         rows.push([
@@ -132,6 +137,9 @@ function report() {
         ]);
     }
     rows.push(['kit', kit, fs.existsSync(path.join(kit, 'lib', 'cmake', 'Qt6'))]);
+    if (moduleReady('qtmultimedia')) {
+        rows.push(...ffmpeg.kitReportRows(kit));
+    }
     console.log('Qt for Android kit 构建前置条件：');
     for (const [label, value, ok] of rows) {
         console.log(`  ${ok ? ' ok ' : 'MISS'}  ${label}: ${value}`);
@@ -149,7 +157,8 @@ if (checkOnly) {
 if (!ndk) {
     throw new Error(`No Android NDK under ${path.join(sdk, 'ndk')}; set ANDROID_NDK_ROOT.`);
 }
-// 只编 OpenSSL：Qt 源码还没就位时也能先把 TLS 依赖准备好。
+// --openssl-only 严格只编 OpenSSL：Qt 源码还没就位时也能先准备 TLS 依赖；
+// 它不会编 FFmpeg 或生成可用 kit。完整 build:qt:android 会在 OpenSSL 后自动补 FFmpeg。
 if (process.argv.includes('--openssl-only')) {
     fs.mkdirSync(buildRoot, { recursive: true });
     buildOpenSsl();
@@ -391,6 +400,11 @@ function buildQtBase() {
 
 function buildModule(name) {
     if (moduleReady(name) && !force) {
+        // qtmultimedia 的 CMake 包可能在旧缓存里存在，但 FFmpeg 插件/库尚未部署。
+        // 热缓存不能只信包目录，必须把新后端也纳入就绪条件。
+        if (name === 'qtmultimedia') {
+            ffmpeg.assertKit(kit);
+        }
         console.log(`${name}: already installed`);
         return;
     }
@@ -422,6 +436,19 @@ function buildModule(name) {
             '-DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON',
             '-DQT_BUILD_EXAMPLES=OFF',
             '-DQT_BUILD_TESTS=OFF',
+            ...(name === 'qtmultimedia'
+                ? [
+                      `-DFFMPEG_DIR=${ffmpeg.prefix}`,
+                      '-DQT_DEPLOY_FFMPEG=ON',
+                      // FindFFmpeg 会从 .pc 的 Libs.private 建 OpenSSL stubs；
+                      // 显式钉到同一份静态 OpenSSL，避免 CMake 误找宿主版本。
+                      `-DOPENSSL_ROOT_DIR=${opensslPrefix}`,
+                      `-DOPENSSL_INCLUDE_DIR=${path.join(opensslPrefix, 'include')}`,
+                      `-DOPENSSL_SSL_LIBRARY=${path.join(opensslPrefix, 'lib', 'libssl.a')}`,
+                      `-DOPENSSL_CRYPTO_LIBRARY=${path.join(opensslPrefix, 'lib', 'libcrypto.a')}`,
+                      '-DOPENSSL_USE_STATIC_LIBS=TRUE',
+                  ]
+                : []),
         ],
         { cwd: root, env: androidEnvironment() },
     );
@@ -429,6 +456,9 @@ function buildModule(name) {
     console.log(`${name}: build (-j${jobs})`);
     run('cmake', ['--build', build, '--parallel', jobs], { cwd: root, env: androidEnvironment() });
     run('cmake', ['--install', build], { cwd: root, env: androidEnvironment() });
+    if (name === 'qtmultimedia') {
+        ffmpeg.assertKit(kit);
+    }
 }
 
 // 自建 kit 的源码补丁必须在编译 qtbase 之前应用：锚点是文件内容片段，不依赖
@@ -451,6 +481,7 @@ if (checkOnly) {
         }
 
         buildOpenSsl();
+        ffmpeg.buildFfmpeg({ ndk, openssl: opensslPrefix, force, jobs });
         buildQtBase();
         for (const name of modules.slice(1)) {
             buildModule(name);
@@ -464,7 +495,8 @@ if (checkOnly) {
                 throw new Error(`Qt kit is incomplete, missing ${directory}`);
             }
         }
-        console.log(`Qt for Android kit ready: ${kit} (Qt ${qtVersion})`);
+        ffmpeg.assertKit(kit);
+        console.log(`Qt for Android kit ready: ${kit} (Qt ${qtVersion}, FFmpeg ${ffmpeg.release.version})`);
     } finally {
         const reverted = restoreQtAndroidPatches(root);
         console.log(`qt-android patches reverted: ${reverted.join(', ')}`);

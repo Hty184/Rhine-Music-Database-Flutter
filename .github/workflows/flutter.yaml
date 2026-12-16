@@ -120,7 +120,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
-            cmake ninja-build g++ perl file unzip
+            cmake ninja-build g++ perl file unzip pkg-config yasm
 
       # 宿主 Qt 供交叉编译用（moc/rcc/qmlcachegen）；Android kit 要求
       # $RHINE_HOST_QT/lib/cmake/Qt6HostInfo 存在，必须装一份 6.12.0 桌面 kit。
@@ -139,7 +139,7 @@ jobs:
         id: qt-kit-key
         shell: bash
         # 缓存签名覆盖一切会影响 kit 产物的输入：子模块提交、构建/补丁脚本、
-        # OpenSSL 锁定版本、NDK 与宿主 Qt 版本。
+        # OpenSSL/FFmpeg 锁定版本、NDK 与宿主 Qt 版本。
         run: |
           set -euo pipefail
           {
@@ -147,7 +147,8 @@ jobs:
               echo "$module $(git -C third_party/qt/$module rev-parse HEAD)"
             done
             sha256sum scripts/build-qt-android.cjs scripts/qt-android-patches.cjs \
-              scripts/android-toolchain.cjs vendor/openssl/source.json
+              scripts/android-toolchain.cjs scripts/build-ffmpeg-android.cjs \
+              vendor/openssl/source.json vendor/ffmpeg/source.json
             echo "host-qt 6.12.0 linux_gcc_64"
             echo "ndk 30.0.16248370"
             echo "platform android-36 build-tools 36.0.0"
@@ -161,6 +162,7 @@ jobs:
           path: |
             output/dependencies/qt-android
             output/dependencies/openssl-android
+            output/dependencies/ffmpeg-android
           key: qt-android-kit-${{ steps.qt-kit-key.outputs.signature }}
 
       - name: Build Qt for Android kit
@@ -179,6 +181,7 @@ jobs:
           path: |
             output/dependencies/qt-android
             output/dependencies/openssl-android
+            output/dependencies/ffmpeg-android
           key: qt-android-kit-${{ steps.qt-kit-key.outputs.signature }}
 
       - name: Register Gradle repositories for every build

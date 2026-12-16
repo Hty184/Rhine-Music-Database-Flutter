@@ -10,7 +10,8 @@ Android 版本只支持一个 ABI：`arm64-v8a`。目标设备是 Android 9（AP
 | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Qt 6.12.0 Android kit | 两选一：Qt 在线安装器的 `Android` 组件（`android_arm64_v8a`，默认找 `~/Qt/6.12.0/android_arm64_v8a`），或用仓库里的 `third_party/qt` 自行构建（见 1.2） |
 | Android SDK           | 至少一套 `platforms/android-*`（Qt 的 Java 库按最高版本编）和一套 `build-tools`；默认找 `~/Android/Sdk`                                                 |
-| Android NDK           | r27 及以上；默认用 `$ANDROID_SDK_ROOT/ndk` 下版本号最大的那一套                                                                                         |
+| Android NDK           | Qt kit 要求 r27 及以上；启用 FFmpeg 后完整构建固定 **30.0.16248370**。默认用 `$ANDROID_SDK_ROOT/ndk` 下版本号最大的那一套，可用 `ANDROID_NDK_ROOT` 显式指定 |
+| FFmpeg 构建工具       | Linux x86_64 主机另需 `curl`、`tar`、`make`、`pkg-config`、`yasm`；FFmpeg 只用于交叉编译 `arm64-v8a` 共享库，不在主机运行 |
 | Flick 子模块          | 必须初始化：`git submodule update --init third_party/Flick`。`pubspec.yaml` 以 `path: third_party/Flick/rust_builder` 引用它，缺失时 `flutter pub get` 直接失败 |
 | Rust 工具链           | `rustup target add aarch64-linux-android`；`third_party/Flick/rust_builder` 由 cargokit 在 Gradle 内编译，产出 `librust_lib_flick_player.so`                 |
 | JDK                   | **三个用途三个区间**：① `build:qt:android` 的 Qt 交叉编译要求 **17–21**（Qt 的 `find_package(Java Development)` 不认 22+，系统 JDK 27 与 Android Studio jbr 25 都不行）；② Gradle 9 出包要求 17–25；③ javapatch 的 sha256 门禁要求 **javac 27.0.x**。默认找 `output/android-work/jdk/`——**放一份 JDK 21 即同时满足 ①②**，③ 用系统 javac 或把上游 JDK 27 也解压进去。JDK 缺失时脚本会 fail-fast 并给出放置命令（此前是静默拿不存在的路径，错误要等到 qtbase configure 才炸且不含 JDK 字样） |
@@ -38,7 +39,11 @@ git submodule update --init --depth 1 third_party/qt
 npm run build:qt:android          # 只体检：npm run build:qt:android -- --check
 ```
 
-脚本按 `OpenSSL（静态）→ qtbase → qtshadertools → qtdeclarative → qtsvg → qtmultimedia` 的顺序交叉编译，产物装到 `output/dependencies/qt-android`，中间构建树在 `output/qt-android-build`。换 Qt 版本时改 `.gitmodules` 里的 `branch` / `pinned-commit` 和脚本里的 `qtVersion`，再带 `--force` 重跑。
+脚本按 `OpenSSL（静态）→ FFmpeg → qtbase → qtshadertools → qtdeclarative → qtsvg → qtmultimedia` 的顺序交叉编译，Qt 产物装到 `output/dependencies/qt-android`，中间构建树在 `output/qt-android-build`。换 Qt 版本时改 `.gitmodules` 里的 `branch` / `pinned-commit` 和脚本里的 `qtVersion`，再带 `--force` 重跑。`--openssl-only` 严格只准备 OpenSSL，不生成 FFmpeg 或 Qt kit；完整 `build:qt:android` 会在其后自动构建 FFmpeg。`--check` 额外报告 FFmpeg 发布包、NDK、OpenSSL `.pc`、安装前缀，以及已安装 qtmultimedia 的插件和库。
+
+FFmpeg 的版本、发布包 URL 与 SHA-256 固定在 `vendor/ffmpeg/source.json`（当前 **9.0.2**，LGPL-2.1-or-later）；`scripts/build-ffmpeg-android.cjs` 下载校验后解到 `output/dependencies/ffmpeg-src/ffmpeg-9.0.2`，独立构建树为 `output/ffmpeg-android-build`，安装前缀为 `output/dependencies/ffmpeg-android`。源码和成功安装都记录版本/SHA-256 指纹，锁定值变化时不会把旧前缀误报为 `already built`。交叉编译固定 NDK **30.0.16248370**、`linux-x86_64` LLVM 工具、`aarch64-linux-android28-clang/++` 和 API 28，只安装 `avcodec`、`avformat`、`avutil`、`swresample`、`swscale` 五个共享库；禁用 static、programs、docs、avdevice、avfilter、postproc 与外部库自动探测，同时启用 network、PIC、NEON、JNI、MediaCodec 和 OpenSSL，不启用 GPL/nonfree。共享库链接使用 `-Wl,-z,max-page-size=16384`。
+
+TLS 不由 FFmpeg 自带实现：构建只通过 `PKG_CONFIG_LIBDIR` 找项目同一份 `output/dependencies/openssl-android` 的静态 OpenSSL，并清空 `PKG_CONFIG_PATH`，OpenSSL 代码链入 FFmpeg 共享库，**不需要交付 `libssl.so` / `libcrypto.so`**。qtmultimedia 配置传 `-DFFMPEG_DIR=<该前缀>` 与 `-DQT_DEPLOY_FFMPEG=ON`（OpenSSL 查找也显式钉到同一前缀）；上游 Qt 6.12 的 `QT_ANDROID_LIB_DEPENDENCIES` / `androiddeployqt` 部署链应把五库装到 kit 的 `lib`、把 `ffmpegmediaplugin` 装进 `plugins/multimedia` 并进入 staging 的 `libs.xml`。脚本在 qtmultimedia 安装后以及复用其 CMake 包时都实际检查 kit 内插件和五库，旧 kit 缺任一项会失败并提示 `--force`。CI 编译与 APK 静态清单分别以 Actions 和 Release 验收记录为准，HTTPS/HLS 播放另需真机验证；这里的前置检查不等于运行验证。
 
 submodule 的源码补丁（Vulkan surface 竞态修复等，见 `scripts/qt-android-patches.cjs`）按内容锚点在构建期应用到 `third_party/qt/qtbase` 工作树，构建结束（成功或失败）在 `finally` 里 `git checkout` 还原——**submodule 始终保持干净**，`git status` 不会挂 `-dirty`；构建中断遗留的 dirty 也会被下次运行的 finally 收拾。补丁只存在于编译期，装出来的 kit 已包含补丁产物。
 
@@ -46,7 +51,7 @@ host 侧工具（moc、rcc、qsb、qmlcachegen）用系统 Qt 6.12（`RHINE_HOST
 
 Qt 的 jar 规则是 `cmake -E env ANDROID_SDK_ROOT=… gradlew …`，`JAVA_HOME` 只能靠继承调用方的环境。脚本给 configure、build、install 每一步都注入 `JAVA_HOME`（指向 JDK 21），并在生成的 `build.ninja` 里给这些 Gradle 规则补上同一个 `JAVA_HOME`。构建被打断后直接重跑 `ninja`，也不会退回系统默认的 Java 27。
 
-OpenSSL 采用静态链接。APK 的 `lib/arm64-v8a/` 只接受 `lib*.so` 形态，带版本号的 `libssl.so.3` 塞不进去；静态库直接进 `libQt6Network.so`，既没有 SONAME 问题，也不用额外往包里加两份 `.so`。
+OpenSSL 采用静态链接。APK 的 `lib/arm64-v8a/` 只接受 `lib*.so` 形态，带版本号的 `libssl.so.3` 塞不进去；静态库直接进 `libQt6Network.so`，FFmpeg 也复用这份静态库，既没有 SONAME 问题，也不用额外往包里加两份 OpenSSL `.so`。
 
 ### 1.3 构建 APK（Qt 直接出包；2026-11-17 起已停用，见 §1.3.1）
 
@@ -108,9 +113,9 @@ npm run build:flutter:android -- --debug
 Android 构建由独立的 `.github/workflows/flutter.yaml` 承载，不再与其他平台共用工作流。
 
 - 与本机走同一套脚本：CI 只准备环境与缓存 Qt kit，出包调用 `npm run build:flutter:android`（`scripts/build-flutter-android.cjs`），没有第二套流程。
-- Qt kit 从五个 `third_party/qt` 子模块现场交叉编译。产物（`output/dependencies/qt-android` 与 `output/dependencies/openssl-android`）按「子模块提交 + 构建/补丁脚本内容 + NDK 与宿主 Qt 版本」做缓存键。缓存命中后几分钟出包，冷启动约两小时。
+- Qt kit 从五个 `third_party/qt` 子模块现场交叉编译，FFmpeg 从固定发布包另编。缓存包含 `output/dependencies/qt-android`、`output/dependencies/openssl-android` 与 `output/dependencies/ffmpeg-android`，键按「子模块提交 + Qt/OpenSSL/FFmpeg 构建脚本与来源锁定 + NDK 与宿主 Qt 版本」计算。完整缓存命中时跳过 kit 与 FFmpeg 构建、直接出包；未命中时冷构建并重存三项。FFmpeg 会明显增加首次编译时间，具体耗时以各次 Actions 记录为准，不把历史约两小时当作含 FFmpeg 冷启动的固定数值。
 - 构建期补丁（`scripts/qt-android-patches.cjs`）在 CI 里同样按内容锚点生效，子模块保持干净。
-- 产物默认用 `keytool` 现场生成的调试密钥签名，密钥不入库，所以每次运行的 APK 签名不同。要出可覆盖升级的发布包，在项目根放发布密钥即可，这两个文件不入库，CI 里不存在。
+- CI 不注入发布签名材料；本发布验收流程上传名称含 `unsigned` 的未签名 APK，维护者下载后在本地执行 `zipalign` 与 `apksigner`，再把签名包和 SHA-256 校验文件上传到 Release。发布私钥与口令不进入仓库或 CI；其他本地构建是否带调试签名必须以实际 `apksigner verify` 结果为准。
 - 上传的 artifact 名为 `RMD-<versionCode>-android-arm64-v8a-unsigned`。发布列表 `scripts/release-version.cjs` 的 `distributionPlatforms` 当前为空。
 
 ### 1.5 签名

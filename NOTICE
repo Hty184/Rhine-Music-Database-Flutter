@@ -230,8 +230,10 @@ Flick Player Contributors，MIT，固定提交
 `cb2b505e75e45194a501892e058cc025b2cc8b28`（2026-12-06 由
 `a5408bc0aa32110eb88fa9c08205317fccaaea88` 追平上游 `main`，含 30 个提交）。来源：
 https://github.com/moss-apps/Flick 。仓库以子模块 `third_party/Flick` 保留上游源码，
-完整许可证位于 `third_party/Flick/LICENSE`。当前未修改上游源码；若在发布产物中
-编译或分发其中代码，须随包保留以下版权与许可声明。
+完整许可证位于 `third_party/Flick/LICENSE`。**Rhine 会在构建时修改上游源码**：
+按顺序应用 `patches/flick/0001-audio-stream-info.patch`（音源位深、码率等信息）
+与 `patches/flick/0002-spatial-renderers.patch`（风格化空间渲染器及控制），构建后还原
+子模块工作区。发布产物包含这些修改后的代码；上游版权与下列 MIT 许可继续保留。
 
 ```text
 MIT License
@@ -275,3 +277,86 @@ MusicBridge/lyrics-format.cjs 移植 LyricsKit 的 LyricsCore LRC 与 LyricsServ
 TagLib 2.1.1，按 MPL-1.1 使用，源码未修改。来源：https://github.com/taglib/taglib/tree/v2.1.1 。
 utfcpp 4.0.6，BSL-1.0，源码未修改。来源：https://github.com/nemtrif/utfcpp/tree/v4.0.6 。
 固定版本完整源码包、许可证及 SHA-256 来源记录保留在 vendor/taglib 与 vendor/utfcpp，并随应用分发。
+
+## XM5 空间助手
+
+XM5 Spatial Assistant v0.4.4，MIT。来源：
+https://github.com/Hty184/xm5-spatial-assistant 。Rhine 将上游 v0.4.4 的 Java、AIDL
+与资源直接集成进 Android 应用，集成声明及原始 MIT 文本亦保留在
+`android/app/xm5-LICENSE.txt`。分发对应代码或产物时须保留以下声明：
+
+```text
+MIT License
+
+Copyright (c) 2026 Hty184
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## Shizuku API 与 Shizuku Provider
+
+Shizuku API 与 Shizuku Provider 13.1.5，MIT。来源：
+https://github.com/RikkaApps/Shizuku-API 。XM5 空间助手通过 Shizuku UserService
+使用这些组件；完整声明同时保留在 `android/app/xm5-LICENSE.txt`。
+分发对应代码或产物时须保留以下声明：
+
+```text
+MIT License
+
+Copyright (c) 2021 RikkaApps
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## FFmpeg 9.0.2
+
+FullMode Android 的 Qt Multimedia `qt-ffmpeg` 后端使用 FFmpeg 9.0.2，
+LGPL-2.1-or-later。固定源码发布包为
+https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz ，SHA-256 为
+`8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e`；
+锁定记录见 `vendor/ffmpeg/source.json`，上游 FFmpeg 源码未作修改。
+
+构建只安装 `libavcodec.so`、`libavformat.so`、`libavutil.so`、`libswresample.so`
+和 `libswscale.so` 五个共享库。FFmpeg 使用 `--enable-shared --disable-static`
+动态链接，OpenSSL 则通过项目固定的 `libssl.a`、`libcrypto.a` 静态链接；configure
+明确使用 `--disable-gpl --disable-version3 --disable-nonfree`，未启用 GPL、
+version3 或 nonfree。
+
+`scripts/build-ffmpeg-android.cjs` 提供上述对应源码的下载、SHA-256 校验、解包及
+完整 configure/make/install 构建方式。需要重新链接时，可用
+`npm run build:qt:android -- --force` 从对应源码重建这些共享库，并由 Qt/Android
+构建流程重新链接、打包。原始 `COPYING.LGPLv2.1` 保留在
+`licenses/FFmpeg/COPYING.LGPLv2.1`，资源打包时原样复制为输出根目录的
+`FFmpeg-LICENSE`，随 APK 资源分发。本说明记录源码锁与构建配置，不表示已完成真机验证。
