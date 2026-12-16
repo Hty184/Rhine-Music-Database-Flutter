@@ -144,6 +144,12 @@ android {
             proguardFiles("proguard-rules.pro")
         }
     }
+
+    // XM5 空间助手：src/main/aidl/com/xm5/spatial/IXm5ShizukuService.aidl 需要 AGP 生成
+    // Binder stub（旧独立工程同样是 buildFeatures { aidl true }）；默认关闭时 AIDL 不会被编译。
+    buildFeatures {
+        aidl = true
+    }
 }
 
 kotlin {
@@ -155,6 +161,12 @@ kotlin {
 dependencies {
     implementation(project(":media-kit-core"))
     testImplementation("junit:junit:4.13.2")
+    // XM5 空间助手（Sony 1000X 空间音频 / Shizuku 诊断）用到的 Shizuku UserService 绑定与 AIDL。
+    // 版本与原独立 App v0.4.4 一致；provider AAR 自带 moe.shizuku.manager.permission.API_V23、
+    // V3_SUPPORT 元数据与 BinderContainer 的 consumer keep 规则（经 manifest merger / R8 生效）。
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
+    implementation("androidx.annotation:annotation:1.9.1")
 }
 
 // ---------------------------------------------------------------------------

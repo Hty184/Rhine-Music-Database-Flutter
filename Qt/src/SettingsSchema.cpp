@@ -78,6 +78,22 @@ QVector<SettingChoice> alternativeChoices() {
             {On, QStringLiteral("开启（音质由来源决定）")}};
 }
 
+QVector<SettingChoice> spatialRendererChoices() {
+    return {{Off, QStringLiteral("关闭")},
+            {"apple", QStringLiteral("Apple 风格")},
+            {"sony", QStringLiteral("Sony 风格")},
+            {"studio", QStringLiteral("Studio 中性")}};
+}
+
+bool spatialRendererAvailable(const SettingsContext &context) {
+    return context.pcmCaptureAvailable;
+}
+
+QString spatialRendererTitle(const SettingsContext &context) {
+    return context.pcmCaptureAvailable ? QStringLiteral("空间渲染器")
+                                       : QStringLiteral("空间渲染器（当前解码后端不可用）");
+}
+
 QVector<SettingChoice> fsrChoices() {
     return {{"native", QStringLiteral("原生 AA")},
             {"quality", QStringLiteral("高质量")},
@@ -700,6 +716,38 @@ const QVector<SettingDescriptor> &descriptors() {
              .defaultTarget = qualityDefault,
              .choicesFor = qualityChoices,
              .visible = qualityVisible});
+        add({.id = "audio-spatial-renderer",
+             .section = SectionId::Audio,
+             .kind = SettingKind::Choice,
+             .binding = {.kind = BindingKind::Preference,
+                         .preferenceKey = "audio-spatial-renderer",
+                         .action = "audio-spatial-renderer",
+                         .actionPrefix = "setting:audio-spatial-renderer:"},
+             .storage = StorageType::Enum,
+             .order = 105,
+             .titleEn = "SPATIAL RENDERER",
+             .titleZh = "空间渲染器",
+             .description = "双耳空间渲染：Apple 风格干净凝聚，Sony 风格宽广厚实，Studio 中性少染色。"
+                            "均为风格化 HRTF 模拟，并非 Apple 或 Sony 官方渲染器，不含厂商闭源数据。"
+                            "需要 FFmpeg 解码后端提供 PCM；当前解码后端不可用时此项不可用。",
+             .showDescription = true,
+             .defaultValue = Off,
+             .choices = spatialRendererChoices(),
+             .enabled = spatialRendererAvailable,
+             .title = spatialRendererTitle});
+#if defined(Q_OS_ANDROID)
+        add({.id = "xm5-assistant",
+             .section = SectionId::Audio,
+             .kind = SettingKind::Action,
+             .binding = {.kind = BindingKind::Action, .action = "xm5-assistant:open"},
+             .storage = StorageType::None,
+             .order = 106,
+             .titleEn = "XM5 SPATIAL ASSISTANT",
+             .titleZh = "XM5 空间助手",
+             .description = "WF-1000XM5 / Shizuku / 空间音频诊断",
+             .showDescription = true,
+             .actionLabel = "打开"});
+#endif
 #if !defined(Q_OS_MACOS) && !defined(Q_OS_IOS)
         add({.id = "audio-output-policy",
              .section = SectionId::Audio,

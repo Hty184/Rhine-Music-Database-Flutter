@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- XM5 空间助手的主题色。加 xm5_ 前缀避免与 Flutter/Qt/插件的全局资源名合并冲突。 -->
+<resources>
+    <color name="xm5_accent">#4657D9</color>
+    <color name="xm5_surface">#F5F7FC</color>
+</resources>

@@ -27,14 +27,45 @@ struct Api {
                                       executable + "/../lib",
                                       QLibraryInfo::path(QLibraryInfo::LibrariesPath),
                                       QLibraryInfo::path(QLibraryInfo::LibraryExecutablesPath)};
+        auto tryPair = [this](const QString &swrPath, const QString &utilPath) {
+            util.setFileName(utilPath);
+            swr.setFileName(swrPath);
+            if (!util.load() || !swr.load()) {
+                swr.unload();
+                util.unload();
+                return false;
+            }
+            // 同一部署目录内成对解析，并用导出函数校验 ABI 配对，绝不混用任意系统库。
+            const auto swrVersion = reinterpret_cast<unsigned (*)()>(swr.resolve("swresample_version"));
+            const auto utilVersion = reinterpret_cast<unsigned (*)()>(util.resolve("avutil_version"));
+            if (!swrVersion || !utilVersion || (swrVersion() >> 16) + 54 != (utilVersion() >> 16)) {
+                swr.unload();
+                util.unload();
+                return false;
+            }
+            alloc = reinterpret_cast<decltype(alloc)>(swr.resolve("swr_alloc"));
+            free = reinterpret_cast<decltype(free)>(swr.resolve("swr_free"));
+            init = reinterpret_cast<decltype(init)>(swr.resolve("swr_init"));
+            convert = reinterpret_cast<decltype(convert)>(swr.resolve("swr_convert"));
+            count = reinterpret_cast<decltype(count)>(swr.resolve("swr_get_out_samples"));
+            option = reinterpret_cast<decltype(option)>(util.resolve("av_opt_set"));
+            integer = reinterpret_cast<decltype(integer)>(util.resolve("av_opt_set_int"));
+            ready = alloc && free && init && convert && count && option && integer;
+            if (ready) {
+                return true;
+            }
+            swr.unload();
+            util.unload();
+            return false;
+        };
         // Resolve a matching pair in one deployment directory, never mix a random
         // system libavutil with the Qt-bundled libswresample. Qt 6.12 kits currently
         // ship FFmpeg 9; also accept the ABI pairs from FFmpeg 6/7/8.
         for (const auto &directory : directories) {
+            QDir dir(directory);
             for (int major = 7; major >= 4; --major) {
                 const auto swrName = QStringLiteral("libswresample.so.%1*").arg(major);
                 const auto utilName = QStringLiteral("libavutil.so.%1*").arg(major + 54);
-                QDir dir(directory);
                 const auto swrFiles =
                     dir.entryList({swrName}, QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot);
                 const auto utilFiles =
@@ -42,33 +73,15 @@ struct Api {
                 if (swrFiles.isEmpty() || utilFiles.isEmpty()) {
                     continue;
                 }
-                util.setFileName(dir.absoluteFilePath(utilFiles.first()));
-                swr.setFileName(dir.absoluteFilePath(swrFiles.first()));
-                if (!util.load() || !swr.load()) {
-                    swr.unload();
-                    util.unload();
-                    continue;
-                }
-                const auto swrVersion = reinterpret_cast<unsigned (*)()>(swr.resolve("swresample_version"));
-                const auto utilVersion = reinterpret_cast<unsigned (*)()>(util.resolve("avutil_version"));
-                if (!swrVersion || !utilVersion || (swrVersion() >> 16) + 54 != (utilVersion() >> 16)) {
-                    swr.unload();
-                    util.unload();
-                    continue;
-                }
-                alloc = reinterpret_cast<decltype(alloc)>(swr.resolve("swr_alloc"));
-                free = reinterpret_cast<decltype(free)>(swr.resolve("swr_free"));
-                init = reinterpret_cast<decltype(init)>(swr.resolve("swr_init"));
-                convert = reinterpret_cast<decltype(convert)>(swr.resolve("swr_convert"));
-                count = reinterpret_cast<decltype(count)>(swr.resolve("swr_get_out_samples"));
-                option = reinterpret_cast<decltype(option)>(util.resolve("av_opt_set"));
-                integer = reinterpret_cast<decltype(integer)>(util.resolve("av_opt_set_int"));
-                ready = alloc && free && init && convert && count && option && integer;
-                if (ready) {
+                if (tryPair(dir.absoluteFilePath(swrFiles.first()), dir.absoluteFilePath(utilFiles.first()))) {
                     return;
                 }
-                swr.unload();
-                util.unload();
+            }
+            // FFmpeg 9 的 Android 产物是不带 .N 版本后缀的 libswresample.so / libavutil.so；
+            // 加载后同样由 tryPair 里的 swresample_version()/avutil_version() 校验 ABI 配对。
+            if (tryPair(dir.absoluteFilePath(QStringLiteral("libswresample.so")),
+                        dir.absoluteFilePath(QStringLiteral("libavutil.so")))) {
+                return;
             }
         }
     }
@@ -196,6 +209,24 @@ bool AudioResampler::convert(const QAudioBuffer &input, QByteArray &output) {
     }
     const auto *data = input.constData<unsigned char>();
     return d->run(&data, input.frameCount(), output);
+}
+bool AudioResampler::convertRaw(const char *data, int frames, QByteArray &output) {
+    output.clear();
+    if (!d->input.isValid() || frames < 0 || (frames > 0 && !data)) {
+        return false;
+    }
+    if (frames == 0) {
+        return true;
+    }
+    if (d->direct) {
+        output = QByteArray(data, qsizetype(frames) * d->input.bytesPerFrame());
+        return true;
+    }
+    if (!d->context) {
+        return false;
+    }
+    const auto *bytes = reinterpret_cast<const unsigned char *>(data);
+    return d->run(&bytes, frames, output);
 }
 bool AudioResampler::finish(QByteArray &output) {
     output.clear();

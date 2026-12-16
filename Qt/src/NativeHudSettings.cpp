@@ -223,6 +223,7 @@ SettingsSchema::SettingsContext NativeHud::settingsContext() const {
     context.archiveMaskStrength = archiveMaskStrength;
     context.expandedId = expandedPreference;
     context.cacheMessage = cacheMessage;
+    context.pcmCaptureAvailable = AudioPlayer::pcmCaptureAvailable();
     return context;
 }
 

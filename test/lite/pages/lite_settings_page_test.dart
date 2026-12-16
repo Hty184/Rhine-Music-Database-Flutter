@@ -64,6 +64,10 @@ void main() {
   testWidgets('settings use terminal cards, value boxes and drawn icons', (
     tester,
   ) async {
+    // 列表按需构建：用够高的视口让全部设置行都在树里（默认 800×600 只构建
+    // 前 5 行，连原来的「高级音频设置」行都不会出现），再校验行数/新 XM5 行。
+    await tester.binding.setSurfaceSize(const Size(393, 1600));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
     final BasicController controller = BasicController(
       audio: SilentLiteTestAudio(),
     );
@@ -105,7 +109,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byType(LiteSurfaceCard), findsOneWidget);
-    expect(find.byType(LiteSettingRow), findsNWidgets(6));
+    expect(find.byType(LiteSettingRow), findsNWidgets(7));
     expect(find.byType(Card), findsNothing);
     expect(find.byType(ListTile), findsNothing);
     expect(find.byType(Switch), findsNothing);
@@ -113,6 +117,12 @@ void main() {
     expect(find.text('ACCESS / 音乐平台'), findsOneWidget);
     expect(find.text('终端偏好'), findsOneWidget);
     expect(find.text('高级音频设置'), findsOneWidget);
+    expect(find.text('XM5 空间助手'), findsOneWidget);
+    expect(find.text('WF-1000XM5 / Shizuku'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey<String>('lite-setting-xm5-assistant')),
+      findsOneWidget,
+    );
     expect(find.text('0.799.825'), findsOneWidget);
     expect(
       find.descendant(

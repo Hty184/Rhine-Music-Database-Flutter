@@ -1934,6 +1934,7 @@ void Host::ensureAudioPlayer() {
     }
     audio = std::make_unique<AudioPlayer>([this] { emit mediaChanged(); });
     audio->setAudioCache(m_audioCacheStore, m_audioCacheProxy.get());
+    audio->setSpatialProfile(SpatialRenderer::profileFromKey(preference("audio-spatial-renderer")));
     audio->diagnosticEvent = [this](const QString &event, const QJsonObject &values) {
         recordPlaybackDiagnostic(event, values);
     };
@@ -1963,6 +1964,7 @@ bool Host::mediaLoadWithCache(QString url, bool alternative, double position, bo
     }
     if (!audio) {
         audio = std::make_unique<AudioPlayer>([this] { emit mediaChanged(); });
+        audio->setSpatialProfile(SpatialRenderer::profileFromKey(preference("audio-spatial-renderer")));
         audio->diagnosticEvent = [this](const QString &event, const QJsonObject &values) {
             recordPlaybackDiagnostic(event, values);
         };
@@ -2000,6 +2002,7 @@ void Host::mediaControl(QString action, double value) {
     }
     if (!audio && action == "volume") {
         audio = std::make_unique<AudioPlayer>([this] { emit mediaChanged(); });
+        audio->setSpatialProfile(SpatialRenderer::profileFromKey(preference("audio-spatial-renderer")));
         audio->diagnosticEvent = [this](const QString &event, const QJsonObject &values) {
             recordPlaybackDiagnostic(event, values);
         };
@@ -2250,7 +2253,7 @@ const QStringList &preferenceKeys() {
         // 换卡后序号可能指向另一张卡或不存在，启动时由 initializeLinuxGraphics 校验并回退。
         "gpu-index", "vsync", "supersample", "render-scale", "aa-mode", "aa-scale", "msaa", "fsr-quality",
         "fsr-sharpness", "fg", "close-behavior", "auto-update", "volume", "quality", "alternate-source",
-        "audio-output-policy", "audio-cache-limit-mib",
+        "audio-output-policy", "audio-cache-limit-mib", "audio-spatial-renderer",
         "provider", "lyrics-cache", "lyrics-global-offset-ms", "desktop-lyrics", "desktop-lyrics-size",
         "lyrics-blur", "lyrics-font-scale", "lyrics-pronunciation", "lyrics-translation",
         "cantoneseSpelling", "cantonese-track-overrides",
@@ -2317,6 +2320,9 @@ void Host::setPreference(QString key, QString value) {
         return;
     }
 #endif
+    if (key == QLatin1String("audio-spatial-renderer")) {
+        value = SpatialRenderer::keyForProfile(SpatialRenderer::profileFromKey(value));
+    }
     if (remote) {
         remote->call("host.setPreference", {{"key", key}, {"value", value}});
         if (!remote->error().isEmpty()) {
@@ -2328,8 +2334,16 @@ void Host::setPreference(QString key, QString value) {
         if (key == QLatin1String("fg")) {
             RhineFg::applyInterpolationPreference(value);
         }
+        if (key == QLatin1String("audio-spatial-renderer") && audio) {
+            audio->setSpatialProfile(SpatialRenderer::profileFromKey(value));
+        }
         emit preferenceChanged(key, value);
         return;
+    }
+    if (key == QLatin1String("audio-spatial-renderer")) {
+        if (audio) {
+            audio->setSpatialProfile(SpatialRenderer::profileFromKey(value));
+        }
     }
     if (key == "audio-output-policy") {
         if (value != "system" && value != "source") {

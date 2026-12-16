@@ -68,6 +68,8 @@ struct SettingsContext {
     int archiveMaskStrength = 0;
     QString expandedId;
     QString cacheMessage;
+    // 当前媒体后端是否能提供解码 PCM（决定空间渲染器是否可用）。
+    bool pcmCaptureAvailable = true;
 };
 
 using Predicate = bool (*)(const SettingsContext &);

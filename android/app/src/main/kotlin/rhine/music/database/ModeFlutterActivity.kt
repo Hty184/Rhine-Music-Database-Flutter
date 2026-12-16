@@ -44,6 +44,8 @@ abstract class ModeFlutterActivity : FlutterActivity() {
         PluginBridgeChannel.install(binaryMessenger, application)
         // 相册写入（详情页长按封面保存）：API 28 的运行时授权结果从这里转发。
         GalleryChannel.install(binaryMessenger, application, this)
+        // XM5 空间助手（Sony 1000X 空间音频 / Shizuku 诊断）：打开 App 内不导出的子 Activity。
+        Xm5AssistantChannel.install(binaryMessenger, this)
         if (installLiteAudio) {
             LiteAudioChannel.install(binaryMessenger) { this }
         }
@@ -58,6 +60,7 @@ abstract class ModeFlutterActivity : FlutterActivity() {
             BasicSettingsChannel.uninstall(owner)
             PluginBridgeChannel.uninstall(owner)
             GalleryChannel.uninstall(owner)
+            Xm5AssistantChannel.uninstall(owner)
             if (installLiteAudio) {
                 LiteAudioChannel.uninstall(owner)
             }

@@ -1046,6 +1046,10 @@ void NativeHud::action(QString value) {
         m_host->invalidate();
         return;
     }
+    if (value == QLatin1String("xm5-assistant:open")) {
+        openXm5Assistant();
+        return;
+    }
 #endif
     if (value == "settings" && compactSettingsOpen() && !closing &&
         (!m_settingsShowCategories || !m_settingsSearch.isEmpty())) {

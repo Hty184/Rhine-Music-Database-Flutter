@@ -245,9 +245,8 @@ AudioPlayer::AudioPlayer(std::function<void()> changed, bool allowSmartPlayback)
             playbackChanged();
         }
     };
-    // 非 FFmpeg 后端没有 QAudioBufferOutput，保留原生 QAudioOutput 路径用于兼容性对照。
-    const auto mediaBackend = qEnvironmentVariable("QT_MEDIA_BACKEND");
-    pcmEnabled = mediaBackend.isEmpty() || mediaBackend == "ffmpeg";
+    // 只有能拿到解码 PCM 的后端才启用 PCM 输出；否则保留原生 QAudioOutput 路径。
+    pcmEnabled = pcmCaptureAvailable();
     decodeClock.start();
     outputFormatClock.start();
     // 平台格式探测走独立线程，播放器与 PCM 泵所在线程不做任何设备枚举。
@@ -1096,6 +1095,26 @@ void AudioPlayer::completePlayback() {
     if (playbackChanged) {
         playbackChanged();
     }
+}
+
+bool AudioPlayer::pcmCaptureAvailable() {
+    const auto mediaBackend = qEnvironmentVariable("QT_MEDIA_BACKEND").trimmed().toLower();
+    if (!mediaBackend.isEmpty()) {
+        return mediaBackend == QLatin1String("ffmpeg");
+    }
+#if defined(Q_OS_ANDROID)
+    // Android 未显式指定后端时，只有随包 FFmpeg 插件（QAudioBufferOutput + libswresample/libavutil）才可走 PCM。
+    // QtMultimedia 6.12 在 FFmpeg 插件可用时会自动优先选择它；androidmediaplugin 本身不提供解码 PCM。
+    // 因此这里用运行时能力探测，不写死平台（装上 FFmpeg 后自动变为可用）。
+    return AudioResampler::available();
+#else
+    // 桌面 Qt Multimedia 未显式指定后端时默认是 FFmpeg，保持既有 PCM 输出行为。
+    return true;
+#endif
+}
+
+void AudioPlayer::setSpatialProfile(SpatialRenderer::Profile profile) {
+    pcm.setSpatialProfile(profile);
 }
 
 void AudioPlayer::setOutputPolicy(AudioOutputFormat::Policy policy) {

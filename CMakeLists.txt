@@ -310,7 +310,8 @@ list(TRANSFORM RHINE_APP_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
 # PCM output is shared by the playback service and hardware-independent regressions.
 add_library(
     RhineAudioOutput STATIC Qt/src/AudioOutputFormat.cpp Qt/src/AudioOutputFormat.h Qt/src/AudioResampler.cpp
-                            Qt/src/AudioResampler.h Qt/src/AudioPcmOutput.cpp Qt/src/AudioPcmOutput.h)
+                            Qt/src/AudioResampler.h Qt/src/AudioPcmOutput.cpp Qt/src/AudioPcmOutput.h
+                            Qt/src/SpatialRenderer.cpp Qt/src/SpatialRenderer.h)
 target_include_directories(RhineAudioOutput PUBLIC Qt/src)
 target_link_libraries(RhineAudioOutput PUBLIC Qt6::Core Qt6::Multimedia)
 # 原生业务和场景由应用与独立回归共用，测试不需要复制整套源码目标。 FSR 与 FG 后端只被渲染器使用，跟 RhiScene 一起留在应用目标里，避免把 FidelityFX 与 Vulkan
@@ -806,6 +807,12 @@ if(MSVC)
     target_compile_options(RhineTransitionAnalysisRegression PRIVATE /utf-8)
 endif()
 add_test(NAME qt_transition_analysis_regression COMMAND RhineTransitionAnalysisRegression)
+qt_add_executable(RhineSpatialRendererRegression Qt/tests/SpatialRendererChecks.cpp)
+target_link_libraries(RhineSpatialRendererRegression PRIVATE RhineAudioOutput)
+if(MSVC)
+    target_compile_options(RhineSpatialRendererRegression PRIVATE /utf-8)
+endif()
+add_test(NAME qt_spatial_renderer_regression COMMAND RhineSpatialRendererRegression)
 qt_add_executable(
     RhineAudioOutputRegression
     Qt/tests/AudioOutputChecks.cpp

@@ -1,12 +1,14 @@
 #pragma once
 #include "AudioOutputFormat.h"
 #include "AudioResampler.h"
+#include "SpatialRenderer.h"
 #include <QAudioSink>
 #include <QElapsedTimer>
 #include <QJsonObject>
 #include <QTimer>
 #include <functional>
 #include <memory>
+#include <vector>
 
 // Decoded buffers and controls are serialized on the player's thread.
 // The platform backend services the device on its render thread.
@@ -20,6 +22,10 @@ class AudioPcmOutput {
     void finish();
     void pause(bool paused);
     void setVolume(float volume);
+    // 只改变后续解码缓冲的处理方式；Off 时完全走原有重采样/直通路径。
+    void setSpatialProfile(SpatialRenderer::Profile profile);
+    SpatialRenderer::Profile spatialProfile() const;
+    bool spatialActive() const;
     qint64 position() const;
     QJsonObject snapshot() const;
     bool active() const {
@@ -37,6 +43,8 @@ class AudioPcmOutput {
 
   private:
     bool open(const QAudioFormat &source);
+    bool renderSpatial(const QAudioBuffer &buffer);
+    void reserveSpatialScratch(int sampleRate);
     void pump();
     void fail(int code);
     void updatePressure();
@@ -58,4 +66,9 @@ class AudioPcmOutput {
     quint64 generation = 0;
     float volume = .7f;
     bool paused = true, ending = false, drained = false, pressured = false, heard = false;
+    SpatialRenderer spatial;
+    SpatialRenderer::Profile spatialProfileValue = SpatialRenderer::Profile::Off;
+    // 仅在 open/profile 切换时扩容；process 期间不分配。
+    std::vector<float> spatialScratch;
+    QByteArray spatialEncoded;
 };

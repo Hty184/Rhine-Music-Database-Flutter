@@ -47,6 +47,10 @@ class AudioPlayer {
     void enableDiagnostics(bool enabled);
     void enableSpectrum(bool enabled);
     void setOutputPolicy(AudioOutputFormat::Policy policy);
+    // 空间渲染在 PCM 输出路径生效；Off 走原样直通，不改变既有重采样/位深路径。
+    void setSpatialProfile(SpatialRenderer::Profile profile);
+    // 运行时判断当前 Qt Multimedia 后端是否提供解码 PCM（FFmpeg 提供 QAudioBufferOutput）。
+    static bool pcmCaptureAvailable();
     std::function<void(QJsonArray)> spectrumChanged;
     std::function<void(const QString &, const QJsonObject &)> diagnosticEvent;
   private:
@@ -56,7 +60,7 @@ class AudioPlayer {
     QAudioOutput output;
     AudioPcmOutput pcm;
     AudioOutputFormat::Policy outputPolicy = AudioOutputFormat::Policy::System;
-    bool pcmEnabled = true; // 解码器直通回归开关；非 FFmpeg 后端也回退到原生 QAudioOutput。
+    bool pcmEnabled = true; // 解码器 PCM 路径开关；不可用时回退到原生 QAudioOutput。
     bool decoderThrottled = false;
     bool decoderEnded = false;
     QAudioFormat devicePreferred;

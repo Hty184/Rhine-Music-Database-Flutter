@@ -17,6 +17,10 @@ void revealAndroidSystemBars();
 // 同步 commit 与读回均成功；调用方负责提示用户重启后生效。
 bool saveAndroidAppMode(const QString &mode);
 
+// 打开内置的 XM5 空间助手界面。Activity 及其 Shizuku 服务与主应用同包安装，
+// 入口由 FullMode 设置页和 LiteMode 各自提供。
+bool openXm5Assistant();
+
 /**
  * 关闭 Qt 的 Android 无障碍桥。必须在 QGuiApplication 创建之后、加载任何 QML 场景之前调用。
  *

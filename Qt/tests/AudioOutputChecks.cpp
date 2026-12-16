@@ -164,6 +164,24 @@ bool signalChecks() {
                 "Int32 bypass is byte-exact, including low significant bits");
     ok &= check(exact.configure(format(48000), format(48000, QAudioFormat::Int16)) && exact.dithering(),
                 "Float-to-Int16 quantization owns TPDF dither at the final conversion");
+    const auto rawInputFormat = format(48000);
+    const auto rawOutputFormat = format(44100);
+    const auto rawBytes = tone(48000, 1000, 4096);
+    QByteArray bufferConverted, rawConverted, bufferTail, rawTail;
+    AudioResampler bufferPath, rawPath;
+    ok &= check(bufferPath.configure(rawInputFormat, rawOutputFormat) &&
+                    rawPath.configure(rawInputFormat, rawOutputFormat) &&
+                    bufferPath.convert(QAudioBuffer(rawBytes, rawInputFormat), bufferConverted) &&
+                    rawPath.convertRaw(rawBytes.constData(), 4096, rawConverted) &&
+                    bufferPath.finish(bufferTail) && rawPath.finish(rawTail),
+                "Float PCM converts through both the buffer and raw spatial paths");
+    ok &= check(bufferConverted == rawConverted && bufferTail == rawTail,
+                "Raw spatial PCM produces exactly the same resampled bytes");
+    QByteArray rawDirect;
+    AudioResampler rawDirectPath;
+    ok &= check(rawDirectPath.configure(format(48000), format(48000)) &&
+                    rawDirectPath.convertRaw(rawBytes.constData(), 4096, rawDirect) && rawDirect == rawBytes,
+                "Raw float passthrough remains byte-exact");
     return ok;
 }
 QString fixture(const QString &directory) {
@@ -448,7 +466,9 @@ int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
 #endif
     QTemporaryDir directory;
-    bool ok = policyChecks();
+    bool ok = check(AudioPlayer::pcmCaptureAvailable(),
+                    "An explicit FFmpeg backend exposes the PCM spatial path");
+    ok &= policyChecks();
     ok &= signalChecks();
     const auto path = fixture(directory.path());
     ok &= AudioPlayerRegression::production(path);

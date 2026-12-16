@@ -9,6 +9,7 @@ import '../../domain/account/login_controller.dart';
 import '../../provider/provider_descriptor.dart';
 import '../app/lite_theme.dart';
 import '../debug/lite_perf.dart';
+import '../platform/xm5_assistant.dart';
 import '../widgets/lite_controls.dart';
 import '../widgets/lite_frosted.dart';
 import '../widgets/lite_mode_setting.dart';
@@ -374,6 +375,14 @@ class LiteSettingsPage extends StatelessWidget {
             value: 'AUDIO',
             onTap: onAudioSettings,
           ),
+          if (Xm5Assistant.isSupported)
+            LiteSettingRow(
+              key: const ValueKey<String>('lite-setting-xm5-assistant'),
+              title: 'XM5 空间助手',
+              subtitle: 'WF-1000XM5 / Shizuku',
+              value: '打开',
+              onTap: () => _openXm5Assistant(context),
+            ),
           ?modeControl,
           const SizedBox(height: 28),
         ],
@@ -439,6 +448,15 @@ class LiteSettingsPage extends StatelessWidget {
     if (selected == null || selected == 0 || !context.mounted) return;
     final bool ok = await settings.setUiScale(selected);
     if (context.mounted && !ok) _failure(context);
+  }
+
+  Future<void> _openXm5Assistant(BuildContext context) async {
+    final Xm5AssistantResult result = await const Xm5Assistant().open();
+    if (!context.mounted || result.ok) return;
+    final String message = result.message ?? '无法打开 XM5 空间助手，请稍后重试';
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
   }
 
   static void _failure(BuildContext context) {

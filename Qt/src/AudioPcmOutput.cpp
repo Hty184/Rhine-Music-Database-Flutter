@@ -1,5 +1,8 @@
 #include "AudioPcmOutput.h"
 #include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <limits>
 
 namespace {
 // 设备环形缓冲的目标时长：主线程偶发停顿由它吸收，解码队列帮不上忙。
@@ -51,6 +54,8 @@ void AudioPcmOutput::reset(const QAudioDevice &next, AudioOutputFormat::Policy n
     // 后台已经观测过系统格式时直接复用，不在音频泵线程重新枚举设备。
     system = observedSystem ? *observedSystem : AudioOutputFormat::systemFormat(device);
     input = submitted = {};
+    // 保留用户选择的空间 profile；旧会话的滤波/延迟状态随 reset 清掉，下一次 open 重新配置。
+    spatial.deactivate();
 }
 
 bool AudioPcmOutput::open(const QAudioFormat &source) {
@@ -69,6 +74,10 @@ bool AudioPcmOutput::open(const QAudioFormat &source) {
         fail(2);
         return false;
     }
+    // 输入格式（解码器原始 PCM）决定采样率；输出格式由 AudioOutputFormat 决定。
+    // 缓冲区只在 open/rebind 时分配，process 期间零分配。
+    spatial.configure(source.sampleRate(), spatialProfileValue);
+    reserveSpatialScratch(source.sampleRate());
     sink = std::make_unique<QAudioSink>(device, submitted);
     sink->setVolume(volume);
     sink->setBufferSize(submitted.bytesForDuration(SINK_BUFFER_MS * 1000));
@@ -138,7 +147,17 @@ bool AudioPcmOutput::push(const QAudioBuffer &buffer) {
     QByteArray converted;
     QElapsedTimer clock;
     clock.start();
-    const bool success = resampler->convert(accepted, converted);
+    bool success = false;
+    if (spatial.active() && accepted.format().channelCount() == 2 && accepted.frameCount() > 0) {
+        // 在重采样/重排之前对解码出的原始双声道 PCM 做 binaural 渲染；Off 不进入此分支。
+        if (!renderSpatial(accepted)) {
+            fail(7);
+            return false;
+        }
+        success = resampler->convertRaw(spatialEncoded.constData(), accepted.frameCount(), converted);
+    } else {
+        success = resampler->convert(accepted, converted);
+    }
     const auto elapsed = clock.nsecsElapsed();
     conversionNs += elapsed;
     conversionMaxNs = std::max(conversionMaxNs, elapsed);
@@ -207,6 +226,117 @@ void AudioPcmOutput::setVolume(float value) {
     if (sink) {
         sink->setVolume(volume);
     }
+}
+void AudioPcmOutput::setSpatialProfile(SpatialRenderer::Profile profile) {
+    spatialProfileValue = profile;
+    if (input.isValid()) {
+        spatial.configure(input.sampleRate(), profile);
+        reserveSpatialScratch(input.sampleRate());
+    } else {
+        spatial.deactivate();
+    }
+}
+SpatialRenderer::Profile AudioPcmOutput::spatialProfile() const {
+    return spatialProfileValue;
+}
+bool AudioPcmOutput::spatialActive() const {
+    return spatialProfileValue != SpatialRenderer::Profile::Off && spatial.active();
+}
+void AudioPcmOutput::reserveSpatialScratch(int sampleRate) {
+    if (!spatial.active()) {
+        return;
+    }
+    // 预分配到至少半秒的缓冲，覆盖常见解码包；只有极端大包才在 renderSpatial 中临时扩容。
+    const auto frames = std::max(8192, sampleRate / 2);
+    const auto floatCount = std::size_t(frames) * 2;
+    if (spatialScratch.size() < floatCount) {
+        spatialScratch.resize(floatCount);
+    }
+    const qsizetype worstCaseBytes = qsizetype(frames) * 8; // 双声道 32-bit 采样
+    if (spatialEncoded.size() < worstCaseBytes) {
+        spatialEncoded.resize(worstCaseBytes);
+    }
+}
+bool AudioPcmOutput::renderSpatial(const QAudioBuffer &buffer) {
+    const auto format = buffer.format();
+    const int frames = buffer.frameCount();
+    if (frames <= 0) {
+        return true;
+    }
+    const auto floatCount = std::size_t(frames) * 2;
+    if (spatialScratch.size() < floatCount) {
+        spatialScratch.resize(floatCount);
+    }
+    float *const samples = spatialScratch.data();
+    const auto *const source = buffer.constData<char>();
+    switch (format.sampleFormat()) {
+    case QAudioFormat::Float: {
+        std::memcpy(samples, source, floatCount * sizeof(float));
+        break;
+    }
+    case QAudioFormat::Int16: {
+        const auto *const input = reinterpret_cast<const qint16 *>(source);
+        for (std::size_t i = 0; i < floatCount; ++i) {
+            samples[i] = float(input[i]) / 32768.0f;
+        }
+        break;
+    }
+    case QAudioFormat::Int32: {
+        const auto *const input = reinterpret_cast<const qint32 *>(source);
+        for (std::size_t i = 0; i < floatCount; ++i) {
+            samples[i] = float(double(input[i]) / 2147483648.0);
+        }
+        break;
+    }
+    case QAudioFormat::UInt8: {
+        const auto *const input = reinterpret_cast<const quint8 *>(source);
+        for (std::size_t i = 0; i < floatCount; ++i) {
+            samples[i] = (float(input[i]) - 128.0f) / 128.0f;
+        }
+        break;
+    }
+    default:
+        return false;
+    }
+
+    spatial.process(samples, frames);
+
+    spatialEncoded.resize(qsizetype(frames) * format.bytesPerFrame());
+    auto *const encoded = spatialEncoded.data();
+    switch (format.sampleFormat()) {
+    case QAudioFormat::Float: {
+        std::memcpy(encoded, samples, floatCount * sizeof(float));
+        break;
+    }
+    case QAudioFormat::Int16: {
+        auto *const output = reinterpret_cast<qint16 *>(encoded);
+        for (std::size_t i = 0; i < floatCount; ++i) {
+            const float scaled = std::round(samples[i] * 32768.0f);
+            output[i] = qint16(std::clamp(scaled, -32768.0f, 32767.0f));
+        }
+        break;
+    }
+    case QAudioFormat::Int32: {
+        auto *const output = reinterpret_cast<qint32 *>(encoded);
+        for (std::size_t i = 0; i < floatCount; ++i) {
+            const double scaled = std::round(double(samples[i]) * 2147483648.0);
+            output[i] = qint32(std::clamp(scaled, double(std::numeric_limits<qint32>::min()),
+                                         double(std::numeric_limits<qint32>::max())));
+        }
+        break;
+    }
+    case QAudioFormat::UInt8: {
+        auto *const output = reinterpret_cast<quint8 *>(encoded);
+        for (std::size_t i = 0; i < floatCount; ++i) {
+            const float scaled = std::round(samples[i] * 128.0f + 128.0f);
+            output[i] = quint8(std::clamp(scaled, 0.0f, 255.0f));
+        }
+        break;
+    }
+    default:
+        return false;
+    }
+    return true;
 }
 qint64 AudioPcmOutput::position() const {
     if (!active() || !submitted.isValid()) {
@@ -329,6 +459,9 @@ QJsonObject AudioPcmOutput::snapshot() const {
         {"outputProcessedMs", double(position())},
         {"outputFallback",
          policy == AudioOutputFormat::Policy::Source && open && (rate || format || channels)},
+        {"outputSpatialProfile", int(spatialProfileValue)},
+        {"outputSpatialActive", spatial.active()},
+        {"outputSpatialItdSamples", spatial.active() ? double(spatial.itdSamples()) : 0.0},
         {"outputBackend", 1}
     };
 }

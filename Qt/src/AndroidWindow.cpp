@@ -85,6 +85,19 @@ bool saveAndroidAppMode(const QString &mode) {
         value);
 }
 
+bool openXm5Assistant() {
+    const QJniObject context(QNativeInterface::QAndroidApplication::context());
+    if (!context.isValid() || !QJniObject::isClassAvailable("com/xm5/spatial/MainActivity")) {
+        qWarning("Android: XM5 空间助手不可用");
+        return false;
+    }
+    QJniObject::callStaticMethod<void>("com/xm5/spatial/MainActivity",
+                                       "launch",
+                                       "(Landroid/content/Context;)V",
+                                       context);
+    return true;
+}
+
 /** 见 AndroidWindow.h：关掉无障碍桥，避免前台滑动被可访问树遍历拖成 ANR。 */
 void configureAndroidAccessibility() {
     if (qEnvironmentVariableIntValue("RHINE_ANDROID_ACCESSIBILITY") == 1) {

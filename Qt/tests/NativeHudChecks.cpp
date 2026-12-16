@@ -170,7 +170,10 @@ bool checkSettingsSchema() {
         qCritical() << "Storage section height no longer clears history before defaults";
         return false;
     }
-    QStringList audio{"quality"};
+    QStringList audio{"quality", "audio-spatial-renderer"};
+#if defined(Q_OS_ANDROID)
+    audio.append("xm5-assistant");
+#endif
     if constexpr (PlatformFeatures::AutomaticTransition) {
         audio.append("apple-smart-transition");
     }
@@ -219,6 +222,34 @@ bool checkSettingsSchema() {
         }
     }
 
+    const auto *spatial = SettingsSchema::find("audio-spatial-renderer");
+    SettingsSchema::SettingsContext spatialAvailable;
+    SettingsSchema::SettingsContext spatialUnavailable;
+    spatialUnavailable.pcmCaptureAvailable = false;
+    if (!spatial || spatial->binding.preferenceKey != "audio-spatial-renderer" ||
+        spatial->binding.actionPrefix != "setting:audio-spatial-renderer:" ||
+        SettingsSchema::resolvedDefault(*spatial, spatialAvailable) != "off" ||
+        SettingsSchema::choices(*spatial, spatialAvailable).size() != 4 ||
+        SettingsSchema::normalize(*spatial, spatialAvailable, "sony") != "sony" ||
+        SettingsSchema::normalize(*spatial, spatialAvailable, "invalid") != "off" ||
+        !SettingsSchema::enabled(*spatial, spatialAvailable) ||
+        SettingsSchema::enabled(*spatial, spatialUnavailable) ||
+        SettingsSchema::displayTitle(*spatial, spatialAvailable) != QStringLiteral("空间渲染器") ||
+        SettingsSchema::displayTitle(*spatial, spatialUnavailable) !=
+            QStringLiteral("空间渲染器（当前解码后端不可用）")) {
+        qCritical() << "空间渲染器设置默认值、选项或不可用提示不符";
+        return false;
+    }
+#if defined(Q_OS_ANDROID)
+    const auto *xm5Assistant = SettingsSchema::find("xm5-assistant");
+    if (!xm5Assistant || xm5Assistant->kind != SettingsSchema::SettingKind::Action ||
+        xm5Assistant->order != spatial->order + 1 ||
+        xm5Assistant->binding.action != "xm5-assistant:open" ||
+        SettingsSchema::displayLabel(*xm5Assistant, spatialAvailable) != QStringLiteral("打开")) {
+        qCritical() << "XM5 空间助手入口描述不符";
+        return false;
+    }
+#endif
     SettingsSchema::SettingsContext context;
     const auto *theme = SettingsSchema::find("theme");
     const auto *textScale = SettingsSchema::find("text-scale");
