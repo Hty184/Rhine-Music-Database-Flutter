@@ -1,14 +1,95 @@
-# RHINE MUSIC DATABASE 0.1231.1271 空间音频版 — 可替换 Apple/Sony 风格空间渲染器
+# RHINE MUSIC DATABASE · Android 发布记录
+
+## 当前：0.1231.1272 空间音频 v2
+
+**Tag：** [`v0.1231.1272`](https://github.com/Hty184/Rhine-Music-Database-Flutter/releases/tag/v0.1231.1272) · **分支：** `feature/fullmode-spatial-xm5` · **HUD 代码基线：** `90f60d7` · **version：** `0.1231.1272+12311272`
+
+当前版本完整整合 XM5 空间助手 v0.4.4，加入 FullMode 空间渲染器、FFmpeg 9.0.2 源码构建链与 Android HUD 代码优化。发布 APK 附件、`SHA256SUMS`、签名说明、构建证据与验收结果以 [v0.1231.1272 Release](https://github.com/Hty184/Rhine-Music-Database-Flutter/releases/tag/v0.1231.1272) 为准；仓库文档不另硬编码随构建变化的 run 编号、附件大小、摘要或证书指纹。
+
+### v2.1 本次变化
+
+#### 完整集成 XM5 空间助手
+
+- 上游：[Hty184/xm5-spatial-assistant v0.4.4](https://github.com/Hty184/xm5-spatial-assistant)。
+- 集成内容包括 `android/app/src/main/java/com/xm5/spatial/` 下 **15 个 Java 文件**、`IXm5ShizukuService.aidl` 及颜色/样式/图标资源，不是外部 App 跳转壳。
+- 使用 **Shizuku API / provider 13.1.5**；privileged 操作由进程后缀 **`:xm5_audio`** 的 UserService 执行，仅支持 **ADB shell UID 2000 / Root UID 0**。
+- `com.xm5.spatial.MainActivity` 为 Rhine **内部不导出 Activity**，无独立 LAUNCHER。Lite 入口为「设置 → XM5 空间助手」；FullMode 入口为「设置 → 音频 → XM5 空间助手」。
+- Android 12（API 31）及以上读取蓝牙耳机名称需 **`BLUETOOTH_CONNECT`** 运行时权限；拒绝时名称可能不可见，但不应影响播放。系统 Spatializer 控制需要 Android 13（API 33）及以上，基础检测仍受设备/ROM 能力限制。
+- XM5/Shizuku 的 MIT 许可已补入 `NOTICE`；XM5 系统空间音频控制与 Rhine 软件空间渲染器是不同链路。
+
+#### FullMode 空间渲染器与 FFmpeg
+
+- 入口：**FullMode「设置 → 音频 → 空间渲染器」**。
+- 选项：**Off / Apple / Sony / Studio**（界面中文为关闭、Apple 风格、Sony 风格、Studio 中性）。
+- 它们是**风格化 HRTF 模拟**，不是 Apple/Sony 官方渲染器或算法，不含厂商闭源空间音频数据。
+- 当前 Android 解码后端需要 Qt **FFmpeg** 插件提供 PCM。源码构建链已接入 `qt-ffmpeg`：FFmpeg **9.0.2** 从锁定发布包下载并校验 SHA-256，构建 `libavcodec.so`、`libavformat.so`、`libavutil.so`、`libswresample.so`、`libswscale.so` 五个共享库，Qt kit 同时纳入 `ffmpegmediaplugin`。
+- TLS 复用项目的静态 OpenSSL；FFmpeg 使用 `--enable-shared --disable-static`，并明确禁用 GPL、version3 与 nonfree，按 **LGPL-2.1-or-later** 记录许可、对应源码与重建方式。详见 `NOTICE`、`vendor/ffmpeg/source.json` 和 `docs/ANDROID.md`。
+- 构建脚本会检查 Qt kit 的插件与五库；发布 APK 的 CI、插件、`libs.xml` 和库清单验收结果见 Release。源码集成不代表真机验证，本次未验证空间听感、HLS 输入与 PCM 解码/渲染链路。
+
+#### Android HUD 优化（90f60d7）
+
+- 命令流按公共前缀/后缀计算**脏区**，无法安全定位时回退整块重画。
+- 支持**静态/动态分层**；满足合成边界时静态层不变可仅更新动态层，否则回退单层。
+- 自管 HUD 纹理按脏矩形进行**子区域绘制与上传**。
+- 对裁剪区外文字/绘制命令做**相交预筛**，旋转等不安全作用域不强行预筛。
+- 新增账本字段：`hudPaints`、`hudDirtyPercent`、`hudCullPercent`、`hudUploads`、`hudUploadBytes`、`hudUploadPercent`。
+
+以上仅是代码路径和观测字段说明，**没有已核验的帧率、功耗或收益百分比**。本次未验证小米 15 真机的 HUD 正确性、滑动/转场、帧率、延迟、发热与功耗。
+
+### v2.2 run #6 历史构建检查点
+
+| 字段 | 值 |
+| --- | --- |
+| Workflow run | **#6** / ID `49701793320` |
+| Run 链接 | <https://github.com/Hty184/Rhine-Music-Database-Flutter/actions/runs/49701793320> |
+| Head | `e3e06b6` |
+| 结果 / 耗时 | 完整 Android 构建 `success` / **16m47s** |
+| Artifact ID | `16956137458` |
+| Artifact 文件名 | `RMD-12311272-android-arm64-v8a-unsigned.zip` |
+| Artifact 大小 | **114138214 B** |
+| Artifact digest | `335e0747e07733c61e3a195088446442c5957ee03fbdcf4319b2e38c66f3b1f0` |
+
+该 ZIP 是 CI **未签名 artifact**，不是发布 APK：其 head `e3e06b6` 不包含 `90f60d7` 的后续 HUD/perf 改动，也不包含后来接入的 FFmpeg 源码构建链。artifact 的大小/digest 仅属于该历史检查点，不得写成发布 APK 大小/SHA-256，也不得据此宣称可安装、可覆盖升级或签名已核验。发布构建证据与附件校验信息以 Release 为准。
+
+检查点 APK 的静态检查还确认了包名 `rhine.music.database`、versionName/versionCode `0.1231.1272` / `12311272`、minSdk 28、targetSdk 36、`arm64-v8a`，以及 35 个 XM5 类、Shizuku Provider、相关权限和 V3 元数据；APK 未签名，FFmpeg 确实缺失。此结果仅描述静态内容，**不构成安装、功能或真机通过结论**。
+
+### v2.3 正式 Release、安装与签名
+
+正式发布页：<https://github.com/Hty184/Rhine-Music-Database-Flutter/releases/tag/v0.1231.1272>。
+
+- APK 附件及文件名、大小和 SHA-256 以该 Release 的附件与 `SHA256SUMS` 为准。
+- 签名方案、证书摘要、验签结果、安装与覆盖升级条件以 Release 的签名说明为准。
+- CI 构建证据以及 Qt FFmpeg 插件、五库、`libs.xml` 和发布包清单的验收结果以 Release 为准。本文所述“源码构建链已接入”不替代发布 APK 验收。
+- 安装前应核对 Release 附件与 `SHA256SUMS`，不要使用名称含 `unsigned` 的 CI artifact。
+
+v1 已发布 APK 的旧版证书 SHA-256 为
+`A6:48:74:20:C1:68:ED:37:7F:D9:1A:F0:14:54:69:9F:09:0D:F6:BB:0B:B7:C8:A3:32:54:58:8D:6C:1B:7C:1D`。
+它只属于下方 v1 历史记录，**不得据此宣称当前版本仍由同一证书签名**。当前版本的证书与覆盖升级条件以 Release 签名说明为准；签名不同会受 Android 签名规则限制。卸载同包名应用会清除登录凭据、插件、设置、队列、历史与缓存，操作前应备份必要信息。
+
+### v2.4 验证范围
+
+- **5 个改动 Dart 文件**已执行 `dart analyze`，**无问题**；这是指定文件静态检查，不是全仓静态检查结论。
+- `90f60d7` 全量 Flutter 结果为 **+3924 / -106，全量仍未通过**，不可写成全部通过。
+- 相同 **29 个失败文件**的串行对照结果为：当前 **+882 / -95**，`9443bb1` 基线 **+883 / -94**；共同失败 **94** 项，仅当前失败 **1** 项，仅基线失败 **0** 项。
+- 仅当前失败是 `test/basic/basic_art_cache_worker_test.dart:800` 的 prefetch 重试断言，**Expected `<1>` / Actual `<0>`**。相关实现与测试在两版本间无差异，当前分支独立使用 `--plain-name` 连续运行 3 次均通过，故记为**疑似时序波动，未证实为稳定新增回归**；这不改变全量未通过状态。
+- 上述 Flutter 结果来自已记录的分支/基线对照；本次未重新运行完整 Rust 测试，Qt/FFmpeg/Android 构建以正式 Release 关联的 CI 记录为准。v1 的局部 82 项 Flutter 测试与 23 项 Rust 模块测试仅保留为历史，不继承为 v2 全量通过结论。
+- 已知 run #6 只证明 `e3e06b6` 的完整 Android 构建成功，不能证明当前 HEAD、FFmpeg、签名包或真机行为。
+- **本次未验证：**小米 15 真机、XM5/Shizuku、Lite/FullMode 空间渲染与听感、后台播放、HUD 正确性和性能，以及安装/覆盖升级。
+- 发布 APK 的 FFmpeg 插件、五库与 `libs.xml` 静态清单核验结果见 Release；**本次未在真机验证** HTTPS/HLS 输入、PCM 解码和空间渲染联动。
+
+---
+
+## 历史：0.1231.1271 空间音频 v1 — Lite 可替换 Apple/Sony 风格空间渲染器
 
 **Tag：** `v0.1231.1271-spatial.1` · **发布日期：** 2026-12-16 · **分支：** `feature/android-spatial-audio` · **构建提交：** `f3a0b38`（上游基线 `1d6c198`）
 
-本版为 Android 9 及以上、仅 `arm64-v8a` 的 Rhine 音乐终端加入**行动模式可替换空间渲染器**。它是维护者**个人 release 签名**的独立构建，与官方包签名不同；如已装同包名旧版，请先卸载再安装。
+本版为 Android 9 及以上、仅 `arm64-v8a` 的 Rhine 音乐终端加入**行动模式可替换空间渲染器**。它是维护者**个人 release 签名**的独立构建，与官方包签名不同；如已装同包名旧版，请先卸载再安装。以下全部构建、签名、测试和安装结论仅属于 v1，不适用于上方当前 v2。
 
 > 安装前请先阅读第 2 节，并核对第 6 节的 APK 校验信息。本版尚未做真机验证，完整范围见第 7 节。
 
 ---
 
-## 1. 发布信息
+### v1.1 发布信息
 
 | 字段 | 值 |
 | --- | --- |
@@ -16,7 +97,7 @@
 | versionName / versionCode | `0.1231.1271` / `12311271`（来自 `pubspec.yaml` 的 `0.1231.1271+12311271`） |
 | 包名 | `rhine.music.database` |
 | Release tag | `v0.1231.1271-spatial.1` |
-| 源码仓库（Fork，Tag） | <https://github.com/Hty184/Rhine-Music-Database-Flutter/tree/v0.1231.1271-spatial.1>（Tag 在文档提交后创建；分支链接见第 8 节） |
+| 源码仓库（Fork，Tag） | <https://github.com/Hty184/Rhine-Music-Database-Flutter/tree/v0.1231.1271-spatial.1>（分支链接见第 8 节） |
 | 源码仓库（分支） | <https://github.com/Hty184/Rhine-Music-Database-Flutter/tree/feature/android-spatial-audio> |
 | 源码分支 / 构建提交 | `feature/android-spatial-audio` / `f3a0b38`（上游基线 `1d6c198`） |
 | 发布页 | <https://github.com/Hty184/Rhine-Music-Database-Flutter/releases/tag/v0.1231.1271-spatial.1> |
@@ -32,7 +113,7 @@
 
 ---
 
-## 2. 安装前必读
+### v1.2 安装前必读
 
 1. **先卸载同包名旧版，再安装本版（会清数据）。**
    本版 APK 使用维护者**个人 release 签名密钥**，与官方包的签名不同。如果手机里已有包名同为 `rhine.music.database` 的官方版或旧版，直接覆盖会因「签名不一致 / 应用未安装」失败。请先确认自己记得各平台登录方式、备份必要信息，再**卸载旧版 → 安装本版**。卸载会清除登录凭据、已安装插件、设置（含空间渲染器与音频参数）、队列/历史与缓存；应用设置了 `allowBackup=false`，不会从系统云备份自动恢复。已保存到系统相册的封面图不受影响。
@@ -49,7 +130,7 @@
 
 ---
 
-## 3. 本次新增
+### v1.3 本次新增
 
 - **新增可替换的空间渲染器（仅行动模式）**：在「设置 → 高级音频设置 → FX → 空间渲染器」提供四档：**Off / Apple 风格 / Sony 风格 / Studio 中性**；默认 Off，选择即时生效并持久化，重启保留。
 - **可选的风格化听感**：
@@ -68,15 +149,15 @@
 
 ---
 
-## 4. 本次修复
+### v1.4 本次修复
 
 - **本版没有单独确认的缺陷修复项。** 这是一个以新增空间渲染器为核心的功能版本；未把尚未确认的既有问题列入修复。
 
 ---
 
-## 5. 空间渲染器说明
+### v1.5 空间渲染器说明
 
-### 5.1 定位与声明
+#### 5.1 定位与声明
 
 本版新增的是**风格化的参数 HRTF/双耳模拟**，用自研 DSP 在立体声进入输出设备前制造方向感与空间感。它属于本项目新增的实现，**不是**从 Apple 或 Sony 产品中提取、授权或翻译而来的算法。
 
@@ -84,7 +165,7 @@
 >
 > 「Apple 风格」「Sony 风格」只是对调音倾向的描述（清晰聚焦 / 宽广厚实等），与 Apple Inc.、Sony Group Corporation 无隶属、合作或背书关系，也不代表相应厂商设备、官方音效或 Spatial Audio 功能。没有使用、嵌入或从两家的专有/商标空间音频数据、HRTF、脉冲响应、代码中衍生；未加载第三方 HRTF 数据集。相关商标归其权利人所有。
 
-### 5.2 入口、范围与行为
+#### 5.2 入口、范围与行为
 
 - **入口：** 行动模式 → 底部「设置」→「高级音频设置」→「FX」→「空间渲染器」。
 - **只在行动模式提供：** 驻派模式没有该设置，仍使用原有 Qt 播放链路与默认参数；高级音频设置页提示「只在当前模式生效 / 其他模式使用默认音频链路和参数」。
@@ -94,7 +175,7 @@
 - **`skipped` 不向用户展示：** `LiteDspStatus.skipped` 只是内部记录；正常页面不显示 skipped 列表。`lite_audio_engine_section.dart:63` 以 `dsp.active || dsp.skipped.isNotEmpty` 决定是否显示「播放引擎」标题，设置页状态只按 `dspStatus.active`（`applied.isNotEmpty`）显示「处理中」/「等待」。界面不会明确提示「已跳过」，请自行确认已关闭 Bit-perfect/原始流模式。
 - **Off：** 不处理空间渲染；其他音频处理（EQ、Dynamics、卷积等）是否生效仍由各自开关决定。
 
-### 5.3 四档选择
+#### 5.3 四档选择
 
 | 选项（界面名） | 调音取向（界面文案） | 参数概要（以 `spatial.rs` 为准） | 默认 |
 | --- | --- | --- | --- |
@@ -108,7 +189,7 @@
 - 上述听感是**调音目标**，不是实测结论；没有与 Apple/Sony 设备进行对照，也没有「等效」结论。
 - 所选风格受耳机、音源、内容、音量与个人听感影响；本版**未做真机听感、盲听或客观测量**，不保证所有内容/设备上的效果或主观提升。
 
-### 5.4 实现概要
+#### 5.4 实现概要
 
 - 新增 `third_party/Flick/rust/src/audio/spatial.rs`，并从 Flick 的 crossfeed 级别 4–6 接入既有 DSP 链；Flutter 侧负责枚举/持久化、payload 构造（`enabled`/`requiresSession`）、通过既有 `setCrossfeed` 传入级别，以及在 FX 页展示选项与声明。
 - 声学链：两个位于听者前方一定角度的虚拟扬声器 → 每声道到达双耳；同侧直达；对侧经 Woodworth 球头近似 ITD、双极点头影低通（影响 ILD 的频率分布）与对侧增益；每耳以少量 RBJ biquad 做耳廓/耳道染色；最多 4 条阻尼、分数延迟的早期反射；低频汇总为单声道加入湿声（低频管理）；干湿混合；平滑无记忆软限幅（0.75 以下线性，上限 0.98）。延迟环按 40 ms 名义时长计算容量并向上取 2 的幂（至少 64 帧），实际容量 ≥ 40 ms；左右对称；非立体声缓冲原样通过。
@@ -116,7 +197,7 @@
 - 四档的主要差异来自虚拟扬声器角度（决定 ITD、头影截止与对侧增益）、耳廓滤波器组合、反射抽头数量/延迟/增益/阻尼、湿声比例及低频架等参数。参数只是调音选择，不是对厂商产品的复刻或测量建模。
 - Flick 子模块的改动通过 `patches/flick/` 中的补丁随主仓库交付，正式构建入口会自动应用与还原；补丁已通过 0001 → 0002 顺序 apply 检查（见第 7 节）。
 
-### 5.5 尚未验证
+#### 5.5 尚未验证
 
 - 四档切换是否在真机上即时生效、是否持久化、关闭「启用 FX」后是否仍生效、Bit-perfect/原始流是否确实旁路、模式切换后是否按预期为 Off：**均未真机验证**。
 - 是否有爆音/削波/过度染色/声像异常，是否影响不同采样率、USB DAC（UAC2）、蓝牙、耳机阻抗与灵敏度：**未验证**。
@@ -125,7 +206,7 @@
 
 ---
 
-## 6. APK 校验信息
+### v1.6 APK 校验信息
 
 | 字段 | 值 |
 | --- | --- |
@@ -170,9 +251,9 @@ apksigner verify --print-certs ".\Rhine-Music-Database-v0.1231.1271-spatial.1-an
 
 ---
 
-## 7. 验证范围与未验证项
+### v1.7 验证范围与未验证项
 
-### 7.1 验证结果（截至 2026-12-16）
+#### 7.1 验证结果（截至 2026-12-16）
 
 下表区分已执行的静态核对、自动化检查与未验证项。未验证不等于失败，但也不代表通过。
 
@@ -202,14 +283,14 @@ apksigner verify --print-certs ".\Rhine-Music-Database-v0.1231.1271-spatial.1-an
 
 > **Flutter 测试说明（截至 2026-12-16）：** 本次 `test/lite/audio` 共 82 项，2026-12-16 复跑 `flutter test test/lite/audio -r expanded --suppress-analytics` exit 0、`+82: All tests passed!`（16 s）。首轮 69 pass / 11 fail（10 项 pending timer、1 项测试替身缺 getter）；修复后另暴露 1 项此前被加载失败遮蔽的 Windows 路径期望；合计 12 项测试代码问题均已修正（未改产品逻辑）。`dart analyze` 只覆盖 10 个改动/相关文件，目录级另有 1 条既有 `_engineName` warning（不属于本次改动）。该结果仅覆盖 `test/lite/audio`，不代表全量测试、完整 `cargo` 或真机通过。
 
-### 7.2 验证边界
+#### 7.2 验证边界
 
 - 本版有证据支持的是源码静态核对、上述局部自动化测试、补丁顺序应用检查与模块级 Rust 测试，以及 GitHub Actions run #4 的完整构建、发布 APK 的签名验签与大小/SHA-256 登记；**没有真机安装、听感、兼容性或性能验证，也没有与 Apple/Sony 设备的对比**。
 - 自动化测试只覆盖测试所涉及的逻辑，**不等于**真机音频路径、听感或兼容性通过；部分通过、未运行或环境受限的项目不应被表述为通过。
 - 本版没有使用 Apple 或 Sony 的官方算法、闭源 HRTF 数据或商标素材，也不是官方音效；「Apple 风格」「Sony 风格」仅指调音倾向。
 - 本版使用个人 release 签名，**不能直接覆盖安装官方版**；请先卸载同包名旧版（会清空应用数据）。
 
-### 7.3 尚未执行的真机验证
+#### 7.3 尚未执行的真机验证
 
 截至 2026-12-16，以下真机验证均未执行：
 
@@ -226,11 +307,11 @@ apksigner verify --print-certs ".\Rhine-Music-Database-v0.1231.1271-spatial.1-an
 
 ---
 
-## 8. 源码与构建方式
+### v1.8 源码与构建方式
 
-### 8.1 源码
+#### 8.1 源码
 
-- 本版源码（Tag）：<https://github.com/Hty184/Rhine-Music-Database-Flutter/tree/v0.1231.1271-spatial.1>（Tag 在文档提交后创建）
+- 本版源码（Tag）：<https://github.com/Hty184/Rhine-Music-Database-Flutter/tree/v0.1231.1271-spatial.1>
 - 本版源码（分支 `feature/android-spatial-audio`）：<https://github.com/Hty184/Rhine-Music-Database-Flutter/tree/feature/android-spatial-audio>
 - 上游仓库：<https://github.com/Rhine-Music-Database/Rhine-Music-Database-Flutter>
 - 本版 tag：`v0.1231.1271-spatial.1`；分支：`feature/android-spatial-audio`；构建提交：`f3a0b38`；上游基线：`1d6c198`。
@@ -241,7 +322,7 @@ apksigner verify --print-certs ".\Rhine-Music-Database-v0.1231.1271-spatial.1-an
   - Flick（Rust）：`third_party/Flick/rust/src/audio/spatial.rs`（新增）、`crossfeed.rs`、`engine.rs`、`commands.rs`、`mod.rs` 与 `api/audio_api.rs`；已生成 `patches/flick/0002-spatial-renderers.patch`（61,180 bytes，SHA-256 `53A994095F4550BB75F2B483698708DDB510163828E7187FD52C7F28A23FF8FD`），并在临时 clean baseline 上通过 0001 → 0002 顺序 apply 的补丁检查（详见第 7 节）。Flick 基线为 `c6cb115`
   - 文档：`README-zh.md`、`RELEASE-NOTES.md`、`README.md`（顶部中文入口）
 
-### 8.2 构建方式（正式入口）
+#### 8.2 构建方式（正式入口）
 
 前置条件（完整说明见仓库 `docs/ANDROID.md` 与 `README.md`）：Flutter/Dart（按 `pubspec.lock`）、Qt 6.12.0 Android kit、Android SDK、NDK、JDK 21、Node.js、Python 3、CMake 3.24+、Ninja 等。
 
@@ -266,4 +347,4 @@ npm run build:flutter:android         # 正式 release 构建入口
 
 ---
 
-*本说明依据 2026-12-16 的源码与实测记录整理。APK 文件名、大小、SHA-256 与 CI 结果以第 6 节和发布页附件为准；若本说明与源码或实际产物不一致，以源码与发布产物为准，并通过 [Issues](https://github.com/Hty184/Rhine-Music-Database-Flutter/issues) 告知。*
+*本说明依据 2026-12-16 的源码与实测记录整理。当前 v2 的 APK 附件、SHA-256、签名说明、构建证据与验收结果以 [v0.1231.1272 Release](https://github.com/Hty184/Rhine-Music-Database-Flutter/releases/tag/v0.1231.1272) 为准；v1 历史产物的对应信息以 v1.6 及其发布页为准。若本说明与源码或实际产物不一致，以源码与发布产物为准，并通过 [Issues](https://github.com/Hty184/Rhine-Music-Database-Flutter/issues) 告知。*

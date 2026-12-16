@@ -1,15 +1,19 @@
 # RHINE MUSIC DATABASE
 
-> **Android 适配分支 · 中文说明入口**
+> **Android 空间音频 v2 · 0.1231.1272+12311272**
 >
-> 本分支以 Android 为发布目标（Flutter 入口 + 行动模式 Flutter LiteMode + 驻派模式 Qt FullMode），包含可替换的空间渲染器（Off / Apple 风格 / Sony 风格 / Studio 中性；风格化参数 HRTF 模拟，非 Apple/Sony 官方渲染器或算法）。
+> 当前分支为 `feature/fullmode-spatial-xm5`，Release tag 为 [`v0.1231.1272`](https://github.com/Hty184/Rhine-Music-Database-Flutter/releases/tag/v0.1231.1272)，HUD 代码基线为 `90f60d7`。发布目标为 Android 9（API 28）及以上、仅 `arm64-v8a`，架构为 Flutter 入口 + 行动模式 Flutter LiteMode + 驻派模式 Qt FullMode。
+>
+> v2 已完整整合 **Hty184/xm5-spatial-assistant v0.4.4**（15 个 Java 文件、AIDL 与资源，Shizuku 13.1.5，`:xm5_audio` UserService），入口位于 Lite「设置」与 FullMode「设置 → 音频」。FullMode「设置 → 音频 → 空间渲染器」提供 Off / Apple / Sony / Studio 四档；它们是风格化模拟，并非 Apple/Sony 官方渲染器。Android 源码构建链已接入 FFmpeg 9.0.2、五个共享库与 Qt `ffmpegmediaplugin`，OpenSSL 采用静态链接；发布包清单与验收结果见 Release。
+>
+> `90f60d7` 还包含 Android HUD 脏区、静态/动态分层、子区域绘制上传、文字预筛与性能账本优化；这里只记录代码变化，本次未验证小米 15 真机、空间听感与性能，不据此宣称帧率收益。
 >
 > **Android 当前不提供本地音乐扫描**，实际可用音源为**塞壬唱片**（内置）与**网易云音乐、QQ 音乐、酷狗音乐、波点音乐**（插件市场插件）。
 >
-> - 安装与更新、首次启动/权限/登录、空间渲染器与验证状态：[中文说明 README-zh.md](./README-zh.md)
-> - 更新日志与 APK 校验信息：[RELEASE-NOTES.md](./RELEASE-NOTES.md)
+> - XM5/Shizuku 权限、两个模式的空间渲染器入口、安装边界与验证状态：[中文说明 README-zh.md](./README-zh.md)
+> - v2 历史 CI 检查点、验证范围与 v1 历史：[RELEASE-NOTES.md](./RELEASE-NOTES.md)
 >
-> 下文部分内容沿用上游/跨平台 README 描述；Android 实际能力、音源范围与验证边界以中文说明为准。
+> **发布附件与验收以 Release 为准。** CI run #6（ID `49701793320`，head `e3e06b6`）是历史构建检查点；其未签名 artifact 不含后续 HUD/perf 与后来接入的 FFmpeg 构建链，不可当作发布 APK。发布 APK、`SHA256SUMS`、签名说明、构建证据与验收结果均在 Release 公布，本文不另硬编码随构建变化的值。下文部分内容沿用上游/跨平台描述；Android 实际能力与验证边界以中文说明为准。
 
 [Flutter repo](https://github.com/Rhine-Music-Database/Rhine-Music-Database-Flutter)
 
@@ -21,7 +25,7 @@
 
 Rhine Music Database 提供插件化多来源检索、账号登录、播放、同步歌词、关联 MV 与 Android 系统媒体控制。
 
-默认支持**塞壬唱片**（官网音源）和**本地来源**，第三方音乐来源可在插件市场安装、启用或卸载。
+跨平台上游默认支持**塞壬唱片**（官网音源）和**本地来源**；当前 Android 发布目标不提供本地音乐扫描。第三方音乐来源可在插件市场安装、启用或卸载，Android 实际可用的五个来源以顶部说明为准。
 
 **音质和播放取决于账号权限；本项目不提供音乐下载。**
 
@@ -40,7 +44,7 @@ Flutter 入口只做模式交接；FullMode 与 LiteMode 的 UI 所有权互斥�
 
 ### 获取应用
 
-请从 [GitHub Releases](https://github.com/Rhine-Music-Database/Rhine-Music-Database/releases) 下载对应平台的安装包。源码构建产物位于：
+请从 [v0.1231.1272 Release](https://github.com/Hty184/Rhine-Music-Database-Flutter/releases/tag/v0.1231.1272) 获取发布附件。APK 文件名、大小、`SHA256SUMS`、签名说明、安装方式与构建证据均以该 Release 为准；不要安装名称含 `unsigned` 的 CI artifact。源码构建产物位于：
 
 ```text
 build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
@@ -52,7 +56,7 @@ debug 构建对应：
 build/app/outputs/flutter-apk/app-arm64-v8a-debug.apk
 ```
 
-Android 包只包含 `arm64-v8a`。安装和升级需要使用相同签名；默认调试签名可在本机侧载，发布密钥存在时会生成可覆盖升级的签名包。
+Android 包只包含 `arm64-v8a`。安装和升级需要遵守 Android 签名规则；当前发布包的证书与覆盖升级条件以 Release 签名说明为准，不要假设调试包、CI 包和发布包使用相同签名。
 
 ## 功能列表
 
