@@ -263,7 +263,8 @@ function buildFfmpeg({ ndk, openssl = opensslPrefix, force = false, jobs } = {})
         '--disable-autodetect',
         '--disable-avdevice',
         '--disable-avfilter',
-        '--disable-postproc',
+        // FFmpeg 9.0.2 已移除 libpostproc，旧版 --disable-postproc 会直接报
+        // Unknown option；disabledLibraries 仍保留安装残留检查。
         // n9.0.2 configure: OpenSSL>=3 只在 `gpl && !gplv3 && !nonfree` 时要求
         // version3；这里 GPL/nonfree 均关，故保持 LGPL-2.1-or-later，不擅自升到 v3。
         '--disable-gpl',
