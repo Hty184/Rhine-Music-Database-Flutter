@@ -60,6 +60,10 @@ abstract interface class LiteFlickDspBackend {
 
   Future<void> setConvolver({required bool enabled, required double mix});
 
+  /// 设置 Flick crossfeed 级别：0 = Off，4 = Apple 风格，5 = Sony 风格，
+  /// 6 = Studio 中性。每次应用 DSP 都会显式写入（含 Off），避免残留上一级。
+  Future<void> setCrossfeed({required int level});
+
   Future<void> loadIr(String path);
 
   Future<void> clearIr();
@@ -177,6 +181,10 @@ class FlickNativeDspBackend implements LiteFlickDspBackend {
       rust_audio.audioSetConvolver(enabled: enabled, mix: mix);
 
   @override
+  Future<void> setCrossfeed({required int level}) =>
+      rust_audio.audioSetCrossfeed(level: level);
+
+  @override
   Future<void> loadIr(String path) => rust_audio.audioLoadIr(path: path);
 
   @override
@@ -272,6 +280,7 @@ class FlickNativeDspBackend implements LiteFlickDspBackend {
     );
     await setExtendedGain(0);
     await clearIr();
+    await setCrossfeed(level: LiteSpatialRenderer.off.code);
   }
 
   @override
@@ -408,10 +417,16 @@ class LiteFlickDspPort implements LiteAudioPort, LiteAudioOptionsPort {
           width: 1,
         );
         await _backend.setConvolver(enabled: false, mix: 1);
+        await _backend.setCrossfeed(level: LiteSpatialRenderer.off.code);
         await _backend.setExtendedGain(0);
+        final LiteSpatialRenderer renderer = payload.spatialRenderer;
         return LiteDspStatus(
           sessionId: payload.audioSessionId,
-          skipped: const <String>['Bit-perfect/原始流模式会旁路软件 DSP，以保证数据逐位输出'],
+          skipped: <String>[
+            'Bit-perfect/原始流模式会旁路软件 DSP，以保证数据逐位输出',
+            if (renderer.isEnabled)
+              '空间渲染器（${renderer.label}）已跳过：Bit-perfect/原始流模式旁路软件 DSP',
+          ],
         );
       }
       final LiteToneControl tone = _tone(eqMap['tone']);
@@ -488,6 +503,12 @@ class LiteFlickDspPort implements LiteAudioPort, LiteAudioOptionsPort {
         if (convolverEnabled) skipped.add('卷积已开启但未选择 IR 文件');
       }
 
+      final LiteSpatialRenderer spatialRenderer = payload.spatialRenderer;
+      await _backend.setCrossfeed(level: spatialRenderer.code);
+      if (spatialRenderer.isEnabled) {
+        applied.add('空间渲染器 · ${spatialRenderer.label}');
+      }
+
       await _backend.setExtendedGain(payload.extendedVolumeMb / 100.0);
       if (payload.extendedVolumeMb > 0) applied.add('扩展音量');
 
@@ -520,6 +541,8 @@ class LiteFlickDspPort implements LiteAudioPort, LiteAudioOptionsPort {
     _disposed = true;
     try {
       await _backend.reset();
+      // 释放时显式关闭空间渲染器，避免跨会话残留上一级 crossfeed。
+      await _backend.setCrossfeed(level: LiteSpatialRenderer.off.code);
     } on Object catch (error) {
       _perf('audio_dsp_release_error', Duration.zero, <String, Object?>{
         'error': error.toString(),

@@ -1,5 +1,5 @@
-// lite_audio_fx_section.dart - 区块索引: [fx-section] [fx-slider]
-// 空间/时间 FX 与卷积 IR 区：混响网络参数与脉冲响应文件装载。
+// lite_audio_fx_section.dart - 区块索引: [fx-section] [fx-slider] [spatial-renderer-card]
+// 空间渲染器、空间/时间 FX 与卷积 IR 区：crossfeed 风格、混响网络参数与脉冲响应文件装载。
 
 import 'dart:async';
 
@@ -49,6 +49,17 @@ class LiteFxSection extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
+        const LiteAudioSectionHeading(
+          index: 'SR',
+          title: '空间渲染器',
+          caption: 'SPATIAL RENDERER',
+        ),
+        LiteSpatialRendererCard(
+          renderer: config.spatialRenderer,
+          onSelected: (LiteSpatialRenderer renderer) => unawaited(
+            link.update(config.copyWith(spatialRenderer: renderer)),
+          ),
+        ),
         LiteAudioSectionHeading(
           index: 'FX',
           title: '效果',
@@ -351,4 +362,170 @@ class LiteFxSlider extends StatelessWidget {
         : null,
     onChangeEnd: (_) => unawaited(link.flush()),
   );
+}
+
+// [spatial-renderer-card]
+/// 空间渲染器选择卡：Off / Apple 风格 / Sony 风格 / Studio 中性。
+/// 独立于「效果」FX 开关，选中后由 Flick crossfeed 级别 0/4/5/6 实现。
+class LiteSpatialRendererCard extends StatelessWidget {
+  const LiteSpatialRendererCard({
+    required this.renderer,
+    required this.onSelected,
+    super.key,
+  });
+
+  final LiteSpatialRenderer renderer;
+  final ValueChanged<LiteSpatialRenderer> onSelected;
+
+  static const List<List<LiteSpatialRenderer>> _rows =
+      <List<LiteSpatialRenderer>>[
+        <LiteSpatialRenderer>[
+          LiteSpatialRenderer.off,
+          LiteSpatialRenderer.apple,
+        ],
+        <LiteSpatialRenderer>[
+          LiteSpatialRenderer.sony,
+          LiteSpatialRenderer.studio,
+        ],
+      ];
+
+  @override
+  Widget build(BuildContext context) {
+    final LitePalette palette = LitePalette.of(context);
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 20),
+      child: LiteSurfaceCard(
+        accent: renderer.isEnabled,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            for (int row = 0; row < _rows.length; row++) ...<Widget>[
+              if (row > 0) const SizedBox(height: 8),
+              IntrinsicHeight(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    for (
+                      int column = 0;
+                      column < _rows[row].length;
+                      column++
+                    ) ...<Widget>[
+                      if (column > 0) const SizedBox(width: 8),
+                      Expanded(
+                        child: _LiteSpatialRendererOption(
+                          key: ValueKey<String>(
+                            'lite-spatial-renderer-${_rows[row][column].name}',
+                          ),
+                          renderer: _rows[row][column],
+                          selected: renderer == _rows[row][column],
+                          onTap: () => onSelected(_rows[row][column]),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+            const SizedBox(height: 10),
+            Text(
+              '以下为风格化 HRTF 模拟，并非 Apple 或 Sony 官方渲染器/算法，不含厂商闭源数据。',
+              style: TextStyle(color: palette.muted, fontSize: 9, height: 1.5),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'Bit-perfect / 原始流模式会旁路空间渲染器，以保证逐位输出。',
+              style: TextStyle(color: palette.muted, fontSize: 9, height: 1.5),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _LiteSpatialRendererOption extends StatelessWidget {
+  const _LiteSpatialRendererOption({
+    required this.renderer,
+    required this.selected,
+    required this.onTap,
+    super.key,
+  });
+
+  final LiteSpatialRenderer renderer;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final LitePalette palette = LitePalette.of(context);
+    return Semantics(
+      button: true,
+      selected: selected,
+      inMutuallyExclusiveGroup: true,
+      label: '空间渲染器 ${renderer.label}，${renderer.description}',
+      excludeSemantics: true,
+      child: InkWell(
+        onTap: onTap,
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 62),
+          padding: const EdgeInsets.all(10),
+          decoration: BoxDecoration(
+            color: selected ? palette.paper : Colors.transparent,
+            border: Border.all(
+              color: selected ? LitePalette.amber : palette.line,
+              width: selected ? 1.4 : .7,
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: <Widget>[
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Text(
+                      renderer.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: palette.ink,
+                        fontSize: 12,
+                        fontWeight: selected
+                            ? FontWeight.w700
+                            : FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 5,
+                      vertical: 2,
+                    ),
+                    color: selected ? LitePalette.amber : palette.paper,
+                    child: Text(
+                      selected ? '已选' : 'LEVEL ${renderer.code}',
+                      style: TextStyle(
+                        color: selected ? palette.paper : palette.muted,
+                        fontSize: 8,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: .3,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 5),
+              Text(
+                renderer.description,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: palette.muted, fontSize: 9, height: 1.4),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }

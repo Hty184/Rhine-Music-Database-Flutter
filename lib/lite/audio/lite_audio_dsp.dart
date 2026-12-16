@@ -18,6 +18,7 @@ class LiteAudioPayload {
     required this.fx,
     required this.convolver,
     required this.extendedVolumeMb,
+    this.spatialRenderer = LiteSpatialRenderer.off,
   });
 
   final bool enabled;
@@ -30,9 +31,13 @@ class LiteAudioPayload {
   final Map<String, Object?> fx;
   final Map<String, Object?> convolver;
   final int extendedVolumeMb;
+  final LiteSpatialRenderer spatialRenderer;
 
   bool get requiresSession =>
-      enabled || extendedVolumeMb > 0 || convolver['enabled'] == true;
+      enabled ||
+      extendedVolumeMb > 0 ||
+      convolver['enabled'] == true ||
+      spatialRenderer != LiteSpatialRenderer.off;
 
   Map<String, Object?> toJson() => <String, Object?>{
     'enabled': enabled,
@@ -45,6 +50,7 @@ class LiteAudioPayload {
     'fx': fx,
     'convolver': convolver,
     'extendedVolumeMb': extendedVolumeMb,
+    'spatialRenderer': spatialRenderer.toJson(),
   };
 }
 
@@ -68,8 +74,14 @@ LiteAudioPayload buildLiteAudioPayload(
   final bool dynamics = config.compressor.enabled || config.limiter.enabled;
   final bool fxEnabled =
       config.fx.enabled && (config.fx.balance.abs() > .01 || config.fx.mix > .01 || config.fx.width > 1.01);
+  final LiteSpatialRenderer spatialRenderer = config.spatialRenderer;
   final bool enabled =
-      eqEnabled || dynamics || fxEnabled || config.antlClip || config.extendedVolume > 1;
+      eqEnabled ||
+      dynamics ||
+      fxEnabled ||
+      spatialRenderer != LiteSpatialRenderer.off ||
+      config.antlClip ||
+      config.extendedVolume > 1;
   final LiteLimiterConfig limiter = config.antlClip
       ? config.limiter.copyWith(enabled: true)
       : config.limiter;
@@ -88,6 +100,7 @@ LiteAudioPayload buildLiteAudioPayload(
     fx: config.fx.toJson(),
     convolver: config.convolver.toJson(),
     extendedVolumeMb: volumeBoostMb(config.extendedVolume),
+    spatialRenderer: spatialRenderer,
   );
 }
 

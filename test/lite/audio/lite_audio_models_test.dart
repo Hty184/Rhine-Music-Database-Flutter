@@ -32,6 +32,7 @@ void main() {
       expect(config.uac2.dsdOutputMode, LiteDsdOutputMode.auto);
       expect(config.uac2.autoEngageUsbDac, isTrue);
       expect(config.uac2.bufferCount, 4);
+      expect(config.spatialRenderer, LiteSpatialRenderer.off);
     });
 
     test('clamps every editable range', () {
@@ -171,6 +172,7 @@ void main() {
         ),
         extendedVolume: 1.4,
         antlClip: true,
+        spatialRenderer: LiteSpatialRenderer.sony,
         fade: LiteFadeConfig(durationMs: 320),
         uac2: LiteUac2Settings(
           audioFormatEnabled: false,
@@ -200,6 +202,13 @@ void main() {
         ),
       );
       expect(LiteAudioConfig.fromJson(source.toJson()), source);
+      expect(source.toJson()['spatialRenderer'], 5);
+      expect(
+        LiteAudioConfig.fromJson(<String, Object?>{
+          'spatialRenderer': 'studio',
+        }).spatialRenderer,
+        LiteSpatialRenderer.studio,
+      );
     });
 
     test('clearing AutoEQ preserves the remaining EQ parameters', () {
@@ -312,6 +321,100 @@ void main() {
       });
       expect(parsed.compressor.thresholdDb, 0);
       expect(parsed.compressor.ratio, 1);
+    });
+
+    test('spatial renderer exposes stable Flick crossfeed codes', () {
+      expect(LiteSpatialRenderer.off.code, 0);
+      expect(LiteSpatialRenderer.apple.code, 4);
+      expect(LiteSpatialRenderer.sony.code, 5);
+      expect(LiteSpatialRenderer.studio.code, 6);
+      expect(LiteSpatialRenderer.off.label, 'Off');
+      expect(LiteSpatialRenderer.apple.label, 'Apple 风格');
+      expect(LiteSpatialRenderer.sony.label, 'Sony 风格');
+      expect(LiteSpatialRenderer.studio.label, 'Studio 中性');
+      // 描述必须与 Flick 实际参数方向一致：Apple 适中/清晰，Sony 宽广/厚实。
+      expect(LiteSpatialRenderer.apple.description, '清晰聚焦、通透明亮，适中声场');
+      expect(LiteSpatialRenderer.sony.description, '宽广厚实、氛围感强，低频更饱满');
+      expect(LiteSpatialRenderer.studio.description, '中性克制、轻微声场，音染最小');
+      for (final LiteSpatialRenderer renderer in LiteSpatialRenderer.values) {
+        expect(renderer.description, isNotEmpty);
+        expect(LiteSpatialRenderer.fromCode(renderer.code), renderer);
+        expect(LiteSpatialRenderer.fromJson(renderer.code), renderer);
+        expect(LiteSpatialRenderer.fromJson('${renderer.code}'), renderer);
+        expect(LiteSpatialRenderer.fromJson(renderer.name), renderer);
+      }
+      expect(LiteSpatialRenderer.off.isEnabled, isFalse);
+      expect(LiteSpatialRenderer.apple.isEnabled, isTrue);
+      expect(LiteSpatialRenderer.studio.isEnabled, isTrue);
+    });
+
+    test('unknown spatial renderer codes fall back to off', () {
+      for (final Object? value in <Object?>[
+        null,
+        1,
+        2,
+        3,
+        7,
+        99,
+        -4,
+        4.5,
+        '3',
+        'bogus',
+        '',
+        true,
+      ]) {
+        expect(LiteSpatialRenderer.fromCode(value), LiteSpatialRenderer.off);
+        expect(LiteSpatialRenderer.fromJson(value), LiteSpatialRenderer.off);
+      }
+    });
+
+    test('legacy JSON without spatial renderer defaults to off', () {
+      final LiteAudioConfig v3 = LiteAudioConfig.fromJson(<String, Object?>{
+        'schemaVersion': 3,
+        'engine': 'lowLatency',
+      });
+      expect(v3.spatialRenderer, LiteSpatialRenderer.off);
+
+      final LiteAudioConfig missing = LiteAudioConfig.fromJson(
+        <String, Object?>{'engine': 'usbDac'},
+      );
+      expect(missing.spatialRenderer, LiteSpatialRenderer.off);
+
+      final LiteAudioConfig unknown = LiteAudioConfig.fromJson(
+        <String, Object?>{'spatialRenderer': 42},
+      );
+      expect(unknown.spatialRenderer, LiteSpatialRenderer.off);
+    });
+
+    test('spatial renderer round-trips and participates in equality', () {
+      const LiteAudioConfig apple = LiteAudioConfig(
+        spatialRenderer: LiteSpatialRenderer.apple,
+      );
+      final Map<String, Object?> json = apple.toJson();
+      expect(json['spatialRenderer'], 4);
+      expect(LiteAudioConfig.fromJson(json), apple);
+      expect(apple, isNot(const LiteAudioConfig()));
+      expect(
+        apple.hashCode,
+        const LiteAudioConfig(spatialRenderer: LiteSpatialRenderer.apple)
+            .hashCode,
+      );
+      expect(
+        const LiteAudioConfig().copyWith(
+          spatialRenderer: LiteSpatialRenderer.apple,
+        ),
+        apple,
+      );
+      expect(
+        apple
+            .copyWith(spatialRenderer: LiteSpatialRenderer.studio)
+            .spatialRenderer,
+        LiteSpatialRenderer.studio,
+      );
+      expect(
+        apple.copyWith(antlClip: true).spatialRenderer,
+        LiteSpatialRenderer.apple,
+      );
     });
 
     test('copyWith only replaces supplied values', () {

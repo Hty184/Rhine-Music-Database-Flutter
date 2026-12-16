@@ -461,6 +461,55 @@ void main() {
     );
   });
 
+  testWidgets('FX tab exposes spatial renderer choices and disclaimer', (
+    WidgetTester tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(360, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final LiteAudioLink link = _link();
+    addTearDown(link.dispose);
+    await link.load();
+    await tester.pumpWidget(
+      MaterialApp(home: LiteAudioSettingsPage(link: link)),
+    );
+    await tester.pumpAndSettle();
+    await _tapTab(tester, 'FX');
+    expect(find.text('空间渲染器'), findsOneWidget);
+    for (final String label in <String>[
+      'Off',
+      'Apple 风格',
+      'Sony 风格',
+      'Studio 中性',
+    ]) {
+      expect(find.text(label), findsOneWidget, reason: label);
+    }
+    expect(
+      find.text(
+        '以下为风格化 HRTF 模拟，并非 Apple 或 Sony 官方渲染器/算法，不含厂商闭源数据。',
+      ),
+      findsOneWidget,
+    );
+    final Finder apple = find.byKey(
+      const ValueKey<String>('lite-spatial-renderer-apple'),
+    );
+    await _scrollTo(tester, apple);
+    expect(apple.hitTestable(), findsOneWidget);
+    await tester.tap(apple);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(link.config.spatialRenderer, LiteSpatialRenderer.apple);
+    await tester.pumpAndSettle();
+    expect(find.text('已选'), findsOneWidget);
+
+    final Finder off = find.byKey(
+      const ValueKey<String>('lite-spatial-renderer-off'),
+    );
+    await tester.tap(off);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(link.config.spatialRenderer, LiteSpatialRenderer.off);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('AutoEQ dialog fits a compact phone viewport', (
     WidgetTester tester,
   ) async {

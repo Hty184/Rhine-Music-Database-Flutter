@@ -65,6 +65,7 @@ void main() {
       ),
       extendedVolume: 1.5,
       antlClip: true,
+      spatialRenderer: LiteSpatialRenderer.studio,
     );
     final LiteAudioPayload payload = buildLiteAudioPayload(
       config,
@@ -93,6 +94,7 @@ void main() {
       '空间与时间 FX',
       '卷积脉冲响应',
       '扩展音量',
+      '空间渲染器 · Studio 中性',
     ]));
     expect(backend.eqEnabled, isTrue);
     expect(backend.preampDb, 2);
@@ -107,9 +109,11 @@ void main() {
     expect(backend.convolverEnabled, isTrue);
     expect(backend.convolverMix, .65);
     expect(backend.extendedGainDb, closeTo(3.52, .01));
+    expect(backend.crossfeedLevel, 6);
 
     await port.release();
     expect(backend.resetCalls, 1);
+    expect(backend.crossfeedLevel, 0);
   });
 
   test('disabled DSP disables every native stage', () async {
@@ -130,30 +134,97 @@ void main() {
     expect(backend.convolverEnabled, isFalse);
     expect(backend.loadedIr, isNull);
     expect(backend.extendedGainDb, 0);
+    expect(backend.crossfeedLevel, 0);
   });
 
-  test('bit-perfect options bypass software DSP', () async {
+  test(
+    'bit-perfect and raw stream bypass every stage including spatial renderer',
+    () async {
+      for (final (String label, LiteUac2Settings options)
+          in <(String, LiteUac2Settings)>[
+            ('bit-perfect', const LiteUac2Settings(bitPerfect: true)),
+            ('raw', const LiteUac2Settings(rawStream: true)),
+          ]) {
+        final _FakeDspBackend backend = _FakeDspBackend()
+          ..audioInitialized = true;
+        final LiteFlickDspPort port = LiteFlickDspPort(
+          backend: backend,
+          performanceLogging: false,
+        );
+        await port.applyOptions(options);
+        final LiteDspStatus status = await port.apply(
+          buildLiteAudioPayload(
+            const LiteAudioConfig(
+              eq: LiteEqualizerConfig(enabled: true, preampDb: 6),
+              compressor: LiteCompressorConfig(enabled: true),
+              fx: LiteFxConfig(enabled: true),
+              spatialRenderer: LiteSpatialRenderer.apple,
+            ),
+            audioSessionId: 1,
+          ),
+        );
+        expect(status.applied, isEmpty, reason: label);
+        expect(status.skipped.first, contains('Bit-perfect'), reason: label);
+        expect(
+          status.skipped.any((String entry) => entry.contains('空间渲染器')),
+          isTrue,
+          reason: label,
+        );
+        expect(backend.eqEnabled, isFalse, reason: label);
+        expect(backend.compressorEnabled, isFalse, reason: label);
+        expect(backend.fxEnabled, isFalse, reason: label);
+        expect(backend.crossfeedLevel, 0, reason: label);
+      }
+    },
+  );
+
+  test('applies each spatial renderer crossfeed level to Flick', () async {
     final _FakeDspBackend backend = _FakeDspBackend()..audioInitialized = true;
     final LiteFlickDspPort port = LiteFlickDspPort(
       backend: backend,
       performanceLogging: false,
     );
-    await port.applyOptions(const LiteUac2Settings(bitPerfect: true));
-    final LiteDspStatus status = await port.apply(
-      buildLiteAudioPayload(
-        const LiteAudioConfig(
-          eq: LiteEqualizerConfig(enabled: true, preampDb: 6),
-          compressor: LiteCompressorConfig(enabled: true),
-          fx: LiteFxConfig(enabled: true),
+    for (final LiteSpatialRenderer renderer in <LiteSpatialRenderer>[
+      LiteSpatialRenderer.apple,
+      LiteSpatialRenderer.sony,
+      LiteSpatialRenderer.studio,
+    ]) {
+      final LiteDspStatus status = await port.apply(
+        buildLiteAudioPayload(
+          LiteAudioConfig(spatialRenderer: renderer),
+          audioSessionId: 1,
         ),
+      );
+      expect(status.applied, contains('空间渲染器 · ${renderer.label}'));
+      expect(backend.crossfeedLevel, renderer.code);
+      expect(backend.eqEnabled, isFalse);
+      expect(backend.fxEnabled, isFalse);
+    }
+  });
+
+  test('selecting off writes crossfeed level zero', () async {
+    final _FakeDspBackend backend = _FakeDspBackend()..audioInitialized = true;
+    final LiteFlickDspPort port = LiteFlickDspPort(
+      backend: backend,
+      performanceLogging: false,
+    );
+    await port.apply(
+      buildLiteAudioPayload(
+        const LiteAudioConfig(spatialRenderer: LiteSpatialRenderer.apple),
         audioSessionId: 1,
       ),
     );
+    expect(backend.crossfeedLevel, 4);
+
+    final LiteDspStatus status = await port.apply(
+      buildLiteAudioPayload(
+        const LiteAudioConfig(spatialRenderer: LiteSpatialRenderer.off),
+        audioSessionId: 1,
+      ),
+    );
+    expect(backend.crossfeedLevel, 0);
     expect(status.applied, isEmpty);
-    expect(status.skipped.single, contains('Bit-perfect'));
-    expect(backend.eqEnabled, isFalse);
-    expect(backend.compressorEnabled, isFalse);
-    expect(backend.fxEnabled, isFalse);
+    expect(status.skipped, isEmpty);
   });
 
   test('AutoEQ parametric bands replace the manual curve exactly', () async {
@@ -253,6 +324,7 @@ class _FakeDspBackend implements LiteFlickDspBackend {
   bool? convolverEnabled;
   double? convolverMix;
   double? extendedGainDb;
+  int? crossfeedLevel;
   int resetCalls = 0;
 
   @override
@@ -325,6 +397,11 @@ class _FakeDspBackend implements LiteFlickDspBackend {
   }) async {
     convolverEnabled = enabled;
     convolverMix = mix;
+  }
+
+  @override
+  Future<void> setCrossfeed({required int level}) async {
+    crossfeedLevel = level;
   }
 
   @override

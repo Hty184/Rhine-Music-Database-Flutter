@@ -13,6 +13,9 @@ void main() {
     expect(payload.extendedVolumeMb, 0);
     expect(payload.eq['enabled'], isFalse);
     expect(payload.graphicEq, hasLength(13));
+    expect(payload.spatialRenderer, LiteSpatialRenderer.off);
+    expect(payload.requiresSession, isFalse);
+    expect(payload.toJson()['spatialRenderer'], 0);
   });
 
   test('tone controls merge with all ten graphic bands', () {
@@ -121,5 +124,40 @@ void main() {
     expect(payload.requiresSession, isTrue);
     expect(payload.convolver['path'], '/tmp/room.wav');
     expect(payload.convolver['enabled'], isTrue);
+  });
+
+  test('spatial renderer enables the payload and requires a session', () {
+    for (final LiteSpatialRenderer renderer in <LiteSpatialRenderer>[
+      LiteSpatialRenderer.apple,
+      LiteSpatialRenderer.sony,
+      LiteSpatialRenderer.studio,
+    ]) {
+      final LiteAudioPayload payload = buildLiteAudioPayload(
+        LiteAudioConfig(spatialRenderer: renderer),
+        audioSessionId: null,
+      );
+      expect(payload.enabled, isTrue, reason: renderer.name);
+      expect(payload.requiresSession, isTrue, reason: renderer.name);
+      expect(payload.spatialRenderer, renderer);
+      expect(payload.toJson()['spatialRenderer'], renderer.code);
+      // 只开空间渲染器不应误开均衡器 / 动态 / 时间 FX。
+      expect(payload.eq['enabled'], isFalse);
+      expect(payload.compressor['enabled'], isFalse);
+      expect(payload.fx['enabled'], isFalse);
+    }
+  });
+
+  test('switching spatial renderer off clears payload enabled and session', () {
+    final LiteAudioConfig config = const LiteAudioConfig(
+      spatialRenderer: LiteSpatialRenderer.sony,
+    ).copyWith(spatialRenderer: LiteSpatialRenderer.off);
+    final LiteAudioPayload payload = buildLiteAudioPayload(
+      config,
+      audioSessionId: null,
+    );
+    expect(payload.enabled, isFalse);
+    expect(payload.requiresSession, isFalse);
+    expect(payload.spatialRenderer, LiteSpatialRenderer.off);
+    expect(payload.toJson()['spatialRenderer'], 0);
   });
 }

@@ -1,4 +1,4 @@
-// [file] lite_audio_models.dart - 区块索引: [lite-audio-engine] [lite-tone-control] [lite-auto-eq-profile] [lite-equalizer-config] [lite-compressor-config] [lite-limiter-config]
+// [file] lite_audio_models.dart - 区块索引: [lite-audio-engine] [lite-tone-control] [lite-auto-eq-profile] [lite-equalizer-config] [lite-compressor-config] [lite-limiter-config] [lite-spatial-renderer]
 library;
 
 const Object _unset = Object();
@@ -1010,8 +1010,76 @@ class LiteUac2Settings {
   ]);
 }
 
+// [lite-spatial-renderer] LiteSpatialRenderer
+/// 可替换的空间渲染器。`code` 即 Flick `audio_set_crossfeed` 的级别：
+/// 0 = Off，4 = Apple 风格，5 = Sony 风格，6 = Studio 中性；1-3 是旧 BS2B
+/// 预设，不用于本 UI。Apple / Sony 仅为风格化模拟，不与厂商算法或数据关联。
+enum LiteSpatialRenderer {
+  off(code: 0, label: 'Off', description: '关闭，保持原始立体声'),
+
+  /// 清晰、聚焦、通透明亮、适中声场：30° ITD，2 条短反射，presence lift。
+  apple(code: 4, label: 'Apple 风格', description: '清晰聚焦、通透明亮，适中声场'),
+
+  /// 宽广、厚实、氛围感、低频更饱满：44° ITD，4 条更响更长反射，低架 +1.5 dB。
+  sony(code: 5, label: 'Sony 风格', description: '宽广厚实、氛围感强，低频更饱满'),
+
+  /// 中性参照：18° ITD，2 条轻微反射，音染最小。
+  studio(code: 6, label: 'Studio 中性', description: '中性克制、轻微声场，音染最小');
+
+  const LiteSpatialRenderer({
+    required this.code,
+    required this.label,
+    required this.description,
+  });
+
+  /// 稳定的 Flick crossfeed 级别；不要随枚举顺序变化。
+  final int code;
+
+  /// 界面展示名。
+  final String label;
+
+  /// 一句中文听感说明。
+  final String description;
+
+  bool get isEnabled => this != LiteSpatialRenderer.off;
+
+  /// 按稳定 code 解析；未知值（含旧 BS2B 1-3、null、非数字）安全回退到 off。
+  static LiteSpatialRenderer fromCode(Object? value) {
+    final int? code = switch (value) {
+      final int number => number,
+      final double number
+          when number.isFinite && number == number.truncateToDouble() =>
+        number.toInt(),
+      final String text => int.tryParse(text),
+      _ => null,
+    };
+    for (final LiteSpatialRenderer renderer in values) {
+      if (renderer.code == code) return renderer;
+    }
+    return LiteSpatialRenderer.off;
+  }
+
+  /// 解析持久化值：接受稳定 code（数字或数字字符串）与枚举 name，
+  /// 未知值或缺失字段一律回退到 off。
+  static LiteSpatialRenderer fromJson(Object? value) {
+    if (value is String) {
+      final int? code = int.tryParse(value);
+      if (code == null) {
+        for (final LiteSpatialRenderer renderer in values) {
+          if (renderer.name == value) return renderer;
+        }
+        return LiteSpatialRenderer.off;
+      }
+      return fromCode(code);
+    }
+    return fromCode(value);
+  }
+
+  int toJson() => code;
+}
+
 class LiteAudioConfig {
-  static const int schemaVersion = 3;
+  static const int schemaVersion = 4;
   static const int _legacyDefaultsSchemaVersion = 2;
   static const int graphicBandCount = 10;
   static const List<double> defaultGraphicFrequenciesHz = <double>[
@@ -1039,6 +1107,7 @@ class LiteAudioConfig {
     this.antlClip = false,
     this.fade = const LiteFadeConfig(),
     this.uac2 = const LiteUac2Settings(),
+    this.spatialRenderer = LiteSpatialRenderer.off,
   });
 
   final LiteAudioEngine engine;
@@ -1052,6 +1121,7 @@ class LiteAudioConfig {
   final bool antlClip;
   final LiteFadeConfig fade;
   final LiteUac2Settings uac2;
+  final LiteSpatialRenderer spatialRenderer;
 
   LiteAudioConfig copyWith({
     LiteAudioEngine? engine,
@@ -1065,6 +1135,7 @@ class LiteAudioConfig {
     bool? antlClip,
     LiteFadeConfig? fade,
     LiteUac2Settings? uac2,
+    LiteSpatialRenderer? spatialRenderer,
   }) => LiteAudioConfig(
     engine: engine ?? this.engine,
     eq: eq == null
@@ -1126,6 +1197,7 @@ class LiteAudioConfig {
         ? this.fade
         : LiteFadeConfig(durationMs: fade.durationMs.clamp(0, 1000)),
     uac2: LiteUac2Settings.fromJson((uac2 ?? this.uac2).toJson()),
+    spatialRenderer: spatialRenderer ?? this.spatialRenderer,
   );
 
   Map<String, Object?> toJson() => <String, Object?>{
@@ -1141,6 +1213,7 @@ class LiteAudioConfig {
     'antiClip': antlClip,
     'fade': fade.toJson(),
     'uac2': uac2.toJson(),
+    'spatialRenderer': spatialRenderer.toJson(),
   };
 
   factory LiteAudioConfig.fromJson(Object? value) {
@@ -1186,6 +1259,8 @@ class LiteAudioConfig {
       antlClip: map['antiClip'] == true,
       fade: LiteFadeConfig.fromJson(map['fade']),
       uac2: LiteUac2Settings.fromJson(map['uac2']),
+      // 旧配置（v3 及更早）没有该字段：缺失或未知值都回退到 off。
+      spatialRenderer: LiteSpatialRenderer.fromJson(map['spatialRenderer']),
     );
   }
 
@@ -1203,6 +1278,7 @@ class LiteAudioConfig {
       other.antlClip == antlClip &&
       other.fade == fade &&
       other.uac2 == uac2 &&
+      other.spatialRenderer == spatialRenderer &&
       other.graphicEq.asMap().entries.every(
         (MapEntry<int, double> entry) => entry.value == graphicEq[entry.key],
       );
@@ -1220,6 +1296,7 @@ class LiteAudioConfig {
     antlClip,
     fade,
     uac2,
+    spatialRenderer,
   );
 }
 

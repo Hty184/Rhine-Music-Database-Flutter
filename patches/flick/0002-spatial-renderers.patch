@@ -1,0 +1,1575 @@
+diff --git a/rust/src/api/audio_api.rs b/rust/src/api/audio_api.rs
+index ad23fa2..ae8ceb0 100644
+--- a/rust/src/api/audio_api.rs
++++ b/rust/src/api/audio_api.rs
+@@ -77,7 +77,7 @@ static CROSSFADE_PINS_OUTPUT_RATE: AtomicBool = AtomicBool::new(false);
+ static PENDING_EQ: Lazy<Mutex<Option<(bool, f32, Vec<EqBandSpec>)>>> =
+     Lazy::new(|| Mutex::new(None));
+ 
+-// ponytail: pending crossfeed level (0..3, u32::MAX = none) so it survives
++// ponytail: pending crossfeed level (0..6, u32::MAX = none) so it survives
+ // engine recreation like EQ — a USB DAC rebuilds the engine on a sample-rate
+ // change between tracks and would otherwise drop it.
+ static PENDING_CROSSFEED: AtomicU32 = AtomicU32::new(u32::MAX);
+@@ -2144,9 +2144,17 @@ pub fn audio_set_equalizer(
+     with_audio_engine(|handle| handle.set_equalizer(enabled, preamp_db, specs))
+ }
+ 
+-/// Set BS2B crossfeed level for the native audio engine.
+-/// 0 = Off, 1 = Default (BS2B middle preset), 2 = Crossfeed (high),
+-/// 3 = Crossfeed easy (gentle). 0 fully bypasses processing.
++/// Set the crossfeed / spatial level for the native audio engine.
++///
++/// 0 = Off (fully bypasses processing), 1 = Default (BS2B middle preset),
++/// 2 = Crossfeed (high), 3 = Crossfeed easy (gentle),
++/// 4 = Apple-style spatial (clean, focused, clear highs),
++/// 5 = Sony-style spatial (wide, thick, ambient, fuller bass),
++/// 6 = Studio neutral spatial (near-linear reference monitoring).
++///
++/// Levels 4–6 are original algorithmic style simulations (ITD, head shadow,
++/// pinna colouration, early reflections, bass management). They do not use
++/// Apple/Sony proprietary or trademarked spatial-audio data.
+ pub fn audio_set_crossfeed(level: u8) -> Result<(), String> {
+     set_pending_crossfeed(level);
+     with_audio_engine(|handle| handle.set_crossfeed(CrossfeedLevel::from_u8(level)))
+@@ -2697,4 +2705,15 @@ mod tests {
+ 
+         let _ = std::fs::remove_dir_all(&dir);
+     }
++
++    #[test]
++    fn pending_crossfeed_round_trips_spatial_levels() {
++        // The pending slot stores the raw u8, so replayed levels 4–6 reach a
++        // rebuilt engine unchanged. (This is the only test touching the slot.)
++        for level in [0u8, 1, 3, 4, 5, 6, 7, 255] {
++            set_pending_crossfeed(level);
++            assert_eq!(take_pending_crossfeed(), Some(level));
++        }
++        assert_eq!(take_pending_crossfeed(), None);
++    }
+ }
+diff --git a/rust/src/audio/commands.rs b/rust/src/audio/commands.rs
+index 36e073b..6b45111 100644
+--- a/rust/src/audio/commands.rs
++++ b/rust/src/audio/commands.rs
+@@ -66,7 +66,8 @@ pub enum AudioCommand {
+     },
+     /// Set pitch shift in semitones (tempo preserved). 0 = bypass.
+     SetPitchShift { semitones: f32 },
+-    /// Set BS2B crossfeed level (Off/Default/Crossfeed/CrossfeedEasy).
++    /// Set crossfeed / spatial level (0 Off, 1–3 BS2B presets, 4–6 spatial:
++    /// Apple-style, Sony-style, Studio neutral).
+     SetCrossfeed { level: crate::audio::crossfeed::CrossfeedLevel },
+     /// Configure compressor settings.
+     SetCompressor {
+diff --git a/rust/src/audio/crossfeed.rs b/rust/src/audio/crossfeed.rs
+index 381fc47..d08ea7a 100644
+--- a/rust/src/audio/crossfeed.rs
++++ b/rust/src/audio/crossfeed.rs
+@@ -17,9 +17,19 @@
+ //! Processing is f32, deterministic, in-place on interleaved stereo buffers.
+ //! Parameters are recomputed only from the command thread (`set_level` /
+ //! `rebind_sample_rate`); `process` only reads.
++//!
++//! Levels 4–6 select the parametric binaural spatial renderer in
++//! [`crate::audio::spatial`]: Apple-style (clean/focused), Sony-style
++//! (wide/ambient) and Studio neutral. These are original algorithmic style
++//! simulations, not Apple/Sony proprietary data. When a spatial level is
++//! selected the BS2B filter is bypassed and the spatial renderer runs instead;
++//! switching back to a BS2B level or Off deactivates and clears the spatial
++//! state, and entering a spatial level always starts from clean history.
+ 
+ use std::f32::consts::TAU;
+ 
++use crate::audio::spatial::{SpatialProfile, SpatialRenderer};
++
+ /// Crossfeed presets, mirroring the classic BS2B levels.
+ ///
+ /// Numeric values are the Dart-side index (see `audio_set_crossfeed`).
+@@ -34,6 +44,12 @@ pub enum CrossfeedLevel {
+     Crossfeed = 2,
+     /// Middle "easy" crossfeed level — a gentler blend.
+     CrossfeedEasy = 3,
++    /// Apple-style spatial renderer: clean, focused, moderate width, clear highs.
++    SpatialApple = 4,
++    /// Sony-style spatial renderer: wider, thicker, more ambient, fuller bass.
++    SpatialSony = 5,
++    /// Studio-neutral spatial renderer: near-linear reference monitoring.
++    SpatialStudio = 6,
+ }
+ 
+ impl CrossfeedLevel {
+@@ -42,6 +58,9 @@ impl CrossfeedLevel {
+             1 => Self::Default,
+             2 => Self::Crossfeed,
+             3 => Self::CrossfeedEasy,
++            4 => Self::SpatialApple,
++            5 => Self::SpatialSony,
++            6 => Self::SpatialStudio,
+             _ => Self::Off,
+         }
+     }
+@@ -51,12 +70,27 @@ impl CrossfeedLevel {
+         self != Self::Off
+     }
+ 
++    /// Map levels 4–6 to their spatial profile; `None` for Off / BS2B levels.
++    pub fn spatial_profile(self) -> Option<SpatialProfile> {
++        match self {
++            Self::SpatialApple => Some(SpatialProfile::Apple),
++            Self::SpatialSony => Some(SpatialProfile::Sony),
++            Self::SpatialStudio => Some(SpatialProfile::Studio),
++            _ => None,
++        }
++    }
++
+     fn preset(self) -> (f32, f32, f32, f32) {
+         match self {
+             Self::Default => (500.0, 711.0, 0.459_726_988_530_872, 0.228_208_484_414_988),
+             Self::Crossfeed => (700.0, 1021.0, 0.530_884_444_230_988, 0.250_105_790_667_544),
+             Self::CrossfeedEasy => (500.0, 689.0, 0.354_813_389_233_575, 0.187_169_483_835_901),
+-            Self::Off => (500.0, 711.0, 0.459_726_988_530_872, 0.228_208_484_414_988),
++            // Spatial levels do not use the BS2B presets. Keeping the default
++            // values makes `CrossfeedParams` well-defined while the spatial
++            // renderer is selected (its `process` path never reads them).
++            Self::Off | Self::SpatialApple | Self::SpatialSony | Self::SpatialStudio => {
++                (500.0, 711.0, 0.459_726_988_530_872, 0.228_208_484_414_988)
++            }
+         }
+     }
+ }
+@@ -90,8 +124,10 @@ impl CrossfeedParams {
+     }
+ }
+ 
+-/// One-pole filter state plus preset level.
+-#[derive(Debug, Clone, Copy)]
++/// BS2B filter state, the selected level, and the (inactive unless a spatial
++/// level is chosen) spatial renderer. Not `Copy` because the spatial renderer
++/// owns its delay buffers.
++#[derive(Debug)]
+ pub struct Crossfeed {
+     sample_rate: u32,
+     level: CrossfeedLevel,
+@@ -101,11 +137,14 @@ pub struct Crossfeed {
+     lo_r: f32,
+     hi_l: f32,
+     hi_r: f32,
++    spatial: SpatialRenderer,
+ }
+ 
+ impl Crossfeed {
+     pub fn new(sample_rate: u32) -> Self {
+         let params = CrossfeedParams::for_level(CrossfeedLevel::Default, sample_rate as f32);
++        let mut spatial = SpatialRenderer::new(sample_rate, SpatialProfile::Apple);
++        spatial.deactivate();
+         Self {
+             sample_rate,
+             level: CrossfeedLevel::Off,
+@@ -114,6 +153,7 @@ impl Crossfeed {
+             lo_r: 0.0,
+             hi_l: 0.0,
+             hi_r: 0.0,
++            spatial,
+         }
+     }
+ 
+@@ -122,13 +162,33 @@ impl Crossfeed {
+     }
+ 
+     /// Set the preset. Called from the command thread.
++    ///
++    /// BS2B → BS2B transitions keep the BS2B filter state exactly as before.
++    /// Re-selecting the current level is an idempotent no-op, including for the
++    /// spatial levels: the DSP host re-applies the whole payload (and therefore
++    /// calls `audio_set_crossfeed` with the unchanged level) after every DSP
++    /// change, which must not truncate a spatial tail. Only a real level change
++    /// into, out of, or between spatial levels (4–6) configures and resets the
++    /// spatial renderer: a newly selected spatial profile starts with clean
++    /// history, and switching back to Off / BS2B never leaks its tail.
+     pub fn set_level(&mut self, level: CrossfeedLevel) {
+-        if level != self.level {
+-            self.params = CrossfeedParams::for_level(level, self.sample_rate as f32);
++        if level == self.level {
++            return;
+         }
++
++        let previous = self.level;
+         self.level = level;
+-        if !level.is_active() {
++        self.params = CrossfeedParams::for_level(level, self.sample_rate as f32);
++        if let Some(profile) = level.spatial_profile() {
++            self.spatial.set_profile(profile);
+             self.reset_state();
++        } else {
++            self.spatial.deactivate();
++            if !level.is_active() || previous.spatial_profile().is_some() {
++                // Off always clears BS2B state; returning from a spatial level
++                // also clears it so the BS2B filter restarts from clean history.
++                self.reset_state();
++            }
+         }
+     }
+ 
+@@ -139,6 +199,9 @@ impl Crossfeed {
+         let level = self.level;
+         self.sample_rate = sample_rate;
+         self.params = CrossfeedParams::for_level(level, sample_rate as f32);
++        // Recomputes spatial delays/coefficients and resets spatial state.
++        // BS2B filter states keep the existing rebind behavior (untouched).
++        self.spatial.rebind_sample_rate(sample_rate);
+     }
+ 
+     #[inline]
+@@ -154,6 +217,10 @@ impl Crossfeed {
+         if !self.level.is_active() || channels != 2 {
+             return;
+         }
++        if self.level.spatial_profile().is_some() {
++            self.spatial.process(buf, channels);
++            return;
++        }
+         let p = self.params;
+         let mut lo_l = self.lo_l;
+         let mut lo_r = self.lo_r;
+@@ -285,8 +352,7 @@ mod tests {
+         assert_eq!(cf.level(), CrossfeedLevel::Crossfeed);
+ 
+         // Params must equal a freshly built Crossfeed at the new rate.
+-        let fresh = Crossfeed::new(44_100);
+-        let mut f2 = fresh;
++        let mut f2 = Crossfeed::new(44_100);
+         f2.set_level(CrossfeedLevel::Crossfeed);
+         let f2_params = f2.params;
+         assert_eq!(cf.params.a0_lo, f2_params.a0_lo);
+@@ -301,4 +367,191 @@ mod tests {
+         assert_eq!(CrossfeedLevel::from_u8(3), CrossfeedLevel::CrossfeedEasy);
+         assert_eq!(CrossfeedLevel::from_u8(9), CrossfeedLevel::Off);
+     }
++
++    #[test]
++    fn from_u8_maps_spatial_levels() {
++        assert_eq!(CrossfeedLevel::from_u8(4), CrossfeedLevel::SpatialApple);
++        assert_eq!(CrossfeedLevel::from_u8(5), CrossfeedLevel::SpatialSony);
++        assert_eq!(CrossfeedLevel::from_u8(6), CrossfeedLevel::SpatialStudio);
++        assert_eq!(CrossfeedLevel::from_u8(7), CrossfeedLevel::Off);
++        assert_eq!(CrossfeedLevel::from_u8(255), CrossfeedLevel::Off);
++
++        for level in [
++            CrossfeedLevel::SpatialApple,
++            CrossfeedLevel::SpatialSony,
++            CrossfeedLevel::SpatialStudio,
++        ] {
++            assert!(level.is_active(), "{level:?} must be active");
++            assert!(
++                level.spatial_profile().is_some(),
++                "{level:?} needs a profile"
++            );
++        }
++        assert_eq!(
++            CrossfeedLevel::SpatialApple.spatial_profile(),
++            Some(SpatialProfile::Apple)
++        );
++        assert_eq!(
++            CrossfeedLevel::SpatialSony.spatial_profile(),
++            Some(SpatialProfile::Sony)
++        );
++        assert_eq!(
++            CrossfeedLevel::SpatialStudio.spatial_profile(),
++            Some(SpatialProfile::Studio)
++        );
++        assert_eq!(CrossfeedLevel::Default.spatial_profile(), None);
++        assert_eq!(CrossfeedLevel::Off.spatial_profile(), None);
++    }
++
++    #[test]
++    fn spatial_levels_render_stereo_and_skip_non_stereo() {
++        let mut input = vec![0.0f32; 4_096 * 2];
++        for (i, frame) in input.chunks_exact_mut(2).enumerate() {
++            let t = i as f32 / 48_000.0;
++            frame[0] = 0.4 * (TAU * 440.0 * t).sin();
++            frame[1] = 0.3 * (TAU * 660.0 * t + 0.5).sin();
++        }
++
++        for level in [
++            CrossfeedLevel::SpatialApple,
++            CrossfeedLevel::SpatialSony,
++            CrossfeedLevel::SpatialStudio,
++        ] {
++            let mut cf = Crossfeed::new(48_000);
++            cf.set_level(level);
++            assert_eq!(cf.level(), level);
++            assert!(cf.spatial.is_active());
++
++            let mut buf = input.clone();
++            cf.process(&mut buf, 2);
++            assert!(buf.iter().all(|x| x.is_finite()));
++            assert!(buf != input, "{level:?} did not change the stereo buffer");
++            let peak = buf.iter().fold(0.0f32, |m, &x| m.max(x.abs()));
++            assert!(peak <= 0.98 + 1e-6, "{level:?} peak {peak} exceeds ceiling");
++
++            let mut mono: Vec<f32> = input.chunks_exact(2).map(|f| f[0] + f[1]).collect();
++            let original = mono.clone();
++            cf.process(&mut mono, 1);
++            assert_eq!(mono, original, "{level:?} must skip non-stereo buffers");
++        }
++    }
++
++    #[test]
++    fn switching_away_from_spatial_stops_and_clears_it() {
++        let mut cf = Crossfeed::new(48_000);
++        cf.set_level(CrossfeedLevel::SpatialSony);
++        assert!(cf.spatial.is_active());
++
++        // Drive the spatial renderer with loud content so its history is busy.
++        let mut loud = vec![0.9f32; 2_048 * 2];
++        cf.process(&mut loud, 2);
++
++        cf.set_level(CrossfeedLevel::Off);
++        assert!(!cf.spatial.is_active());
++        let mut silent = vec![0.0f32; 2_048 * 2];
++        cf.process(&mut silent, 2);
++        assert!(
++            silent.iter().all(|&x| x == 0.0),
++            "Off leaked the spatial tail"
++        );
++
++        // The BS2B path after leaving spatial matches a fresh BS2B instance.
++        cf.set_level(CrossfeedLevel::Default);
++        let mut after_spatial = vec![0.0f32; 4_096 * 2];
++        for (i, frame) in after_spatial.chunks_exact_mut(2).enumerate() {
++            let t = i as f32 / 48_000.0;
++            frame[0] = 0.3 * (TAU * 500.0 * t).sin();
++            frame[1] = 0.2 * (TAU * 750.0 * t + 0.2).sin();
++        }
++        let mut expected = after_spatial.clone();
++        let mut fresh = Crossfeed::new(48_000);
++        fresh.set_level(CrossfeedLevel::Default);
++        fresh.process(&mut expected, 2);
++        cf.process(&mut after_spatial, 2);
++        assert_eq!(after_spatial, expected, "stale BS2B state after spatial");
++
++        // Re-entering spatial starts from zero history: silence stays silent.
++        cf.set_level(CrossfeedLevel::SpatialSony);
++        assert!(cf.spatial.is_active());
++        let mut silent = vec![0.0f32; 2_048 * 2];
++        cf.process(&mut silent, 2);
++        assert!(
++            silent.iter().all(|&x| x == 0.0),
++            "old spatial tail came back"
++        );
++    }
++
++    #[test]
++    fn reselecting_the_same_spatial_level_is_a_noop() {
++        // The Dart DSP host re-applies the payload (including the crossfeed
++        // level) after every EQ / volume / FX change. That must not reset the
++        // spatial renderer or cut its tail.
++        let make_loud = || {
++            let mut buf = vec![0.0f32; 2_048 * 2];
++            for (i, frame) in buf.chunks_exact_mut(2).enumerate() {
++                let t = i as f32 / 48_000.0;
++                frame[0] = 0.5 * (TAU * 440.0 * t).sin();
++                frame[1] = 0.4 * (TAU * 660.0 * t + 0.3).sin();
++            }
++            buf
++        };
++        let mut loud = make_loud();
++        let mut tail = vec![0.0f32; 4_096 * 2];
++
++        let mut cf = Crossfeed::new(48_000);
++        cf.set_level(CrossfeedLevel::SpatialSony);
++        cf.process(&mut loud, 2);
++        // Same level again, exactly like a re-applied DSP payload.
++        cf.set_level(CrossfeedLevel::SpatialSony);
++        cf.process(&mut tail, 2);
++
++        let mut reference = Crossfeed::new(48_000);
++        let mut loud_ref = make_loud();
++        let mut tail_ref = vec![0.0f32; 4_096 * 2];
++        reference.set_level(CrossfeedLevel::SpatialSony);
++        reference.process(&mut loud_ref, 2);
++        reference.process(&mut tail_ref, 2);
++
++        assert_eq!(
++            tail, tail_ref,
++            "re-selecting the same spatial level reset state"
++        );
++        assert!(
++            tail.iter().any(|x| x.abs() > 1e-6),
++            "the spatial tail should continue after an idempotent set_level"
++        );
++    }
++
++    #[test]
++    fn spatial_level_rebind_preserves_level_and_matches_fresh_renderer() {
++        let mut cf = Crossfeed::new(48_000);
++        cf.set_level(CrossfeedLevel::SpatialApple);
++        // Dirty state at the old rate, then rebind.
++        let mut loud = vec![0.7f32; 1_024 * 2];
++        cf.process(&mut loud, 2);
++
++        cf.rebind_sample_rate(96_000);
++        assert_eq!(cf.level(), CrossfeedLevel::SpatialApple);
++        assert!(cf.spatial.is_active());
++
++        let mut input = vec![0.0f32; 2_048 * 2];
++        for (i, frame) in input.chunks_exact_mut(2).enumerate() {
++            let t = i as f32 / 96_000.0;
++            frame[0] = 0.4 * (TAU * 440.0 * t).sin();
++            frame[1] = 0.3 * (TAU * 660.0 * t + 0.3).sin();
++        }
++        let mut got = input.clone();
++        cf.process(&mut got, 2);
++
++        let mut fresh = Crossfeed::new(96_000);
++        fresh.set_level(CrossfeedLevel::SpatialApple);
++        let mut expected = input.clone();
++        fresh.process(&mut expected, 2);
++        for (i, (a, b)) in got.iter().zip(&expected).enumerate() {
++            assert!(
++                (a - b).abs() <= 1e-7,
++                "rebind did not reset/retune at sample {i}: {a} vs {b}"
++            );
++        }
++    }
+ }
+diff --git a/rust/src/audio/engine.rs b/rust/src/audio/engine.rs
+index f1e659a..0931a0f 100644
+--- a/rust/src/audio/engine.rs
++++ b/rust/src/audio/engine.rs
+@@ -237,9 +237,10 @@ pub struct AudioCallbackData {
+     equalizer_update_pending: AtomicBool,
+     /// Creative spatial/time FX.
+     fx: Mutex<SpatialFx>,
+-    /// BS2B (Bauer stereophonic-to-binaural) crossfeed. Reduces headphone ear
+-    /// fatigue by blending a low-passed opposite-channel signal into each
+-    /// channel. Runs in Dsp mode like the other FX.
++    /// Crossfeed stage: BS2B (Bauer stereophonic-to-binaural) on levels 1–3,
++    /// or the parametric stereo→binaural spatial renderer on levels 4–6
++    /// (Apple-style / Sony-style / Studio neutral, algorithmic simulations).
++    /// Runs in Dsp mode like the other FX.
+     crossfeed: Mutex<Crossfeed>,
+     /// Impulse-response convolver (room reverb, crossfeed, cabinet/correction
+     /// IRs). Loaded off-callback; runs only in Dsp mode like the other FX.
+@@ -258,9 +259,9 @@ pub struct AudioCallbackData {
+     /// output (same trick as crossfade/pitch_shift_forces_dsp). Without
+     /// this, EQ is silently dropped on bit-perfect pipelines.
+     eq_forces_dsp: AtomicBool,
+-    /// Lock-free mirror of an active crossfeed. Forces the callback out of
+-    /// passthrough so the BS2B filters run even on a verified bit-perfect USB
+-    /// output (same trick as EQ).
++    /// Lock-free mirror of an active crossfeed/spatial level. Forces the
++    /// callback out of passthrough so the BS2B filters or spatial renderer run
++    /// even on a verified bit-perfect USB output (same trick as EQ).
+     crossfeed_forces_dsp: AtomicBool,
+     /// Lock-free mirrors of effects that are enabled but have no dedicated
+     /// passthrough override. The callback uses these to avoid contending on
+@@ -1477,7 +1478,9 @@ impl AudioEngineHandle {
+         })
+     }
+ 
+-    /// Set BS2B crossfeed level (Off/Default/Crossfeed/CrossfeedEasy).
++    /// Set the crossfeed / spatial level: BS2B (Off/Default/Crossfeed/
++    /// CrossfeedEasy) on 0–3, or the algorithmic Apple-style / Sony-style /
++    /// Studio-neutral spatial renderer on 4–6.
+     pub fn set_crossfeed(&self, level: CrossfeedLevel) -> Result<(), String> {
+         self.send_command(AudioCommand::SetCrossfeed { level })
+     }
+@@ -5066,9 +5069,9 @@ fn command_processing_loop(
+                     }
+                     AudioCommand::SetCrossfeed { level } => {
+                         callback_data.crossfeed.lock().set_level(level);
+-                        // Crossfeed needs the DSP path (see EQ). Force out of
+-                        // passthrough when active so it runs even on a verified
+-                        // bit-perfect USB output.
++                        // Crossfeed / spatial needs the DSP path (see EQ).
++                        // Force out of passthrough when active so it runs even
++                        // on a verified bit-perfect USB output.
+                         callback_data
+                             .crossfeed_forces_dsp
+                             .store(level.is_active(), Ordering::Relaxed);
+@@ -7681,6 +7684,26 @@ mod tests {
+         assert!(data.is_passthrough());
+     }
+ 
++    #[test]
++    fn spatial_crossfeed_levels_force_dsp_out_of_passthrough() {
++        let data = build_passthrough_callback_data(48_000, 2);
++        for level in [
++            CrossfeedLevel::SpatialApple,
++            CrossfeedLevel::SpatialSony,
++            CrossfeedLevel::SpatialStudio,
++        ] {
++            data.crossfeed.lock().set_level(level);
++            data.crossfeed_forces_dsp
++                .store(level.is_active(), Ordering::Relaxed);
++            assert!(!data.is_passthrough(), "{level:?} must leave passthrough");
++
++            data.crossfeed.lock().set_level(CrossfeedLevel::Off);
++            data.crossfeed_forces_dsp
++                .store(CrossfeedLevel::Off.is_active(), Ordering::Relaxed);
++            assert!(data.is_passthrough(), "Off must restore passthrough");
++        }
++    }
++
+     #[test]
+     fn callback_passthrough_zero_fills_tail_on_underrun() {
+         let data = build_passthrough_callback_data(48_000, 2);
+diff --git a/rust/src/audio/mod.rs b/rust/src/audio/mod.rs
+index 0f068d2..4337a73 100644
+--- a/rust/src/audio/mod.rs
++++ b/rust/src/audio/mod.rs
+@@ -41,6 +41,7 @@ pub mod audiotrack_direct;
+ pub mod pitch_shifter;
+ pub mod resampler;
+ pub mod source;
++pub mod spatial;
+ pub mod strategy;
+ pub mod thread_priority;
+ pub mod verifier;
+diff --git a/rust/src/audio/spatial.rs b/rust/src/audio/spatial.rs
+new file mode 100644
+index 0000000..0c5b846
+--- /dev/null
++++ b/rust/src/audio/spatial.rs
+@@ -0,0 +1,1039 @@
++//! Parametric stereo → binaural spatial renderer.
++//!
++//! **These profiles are original algorithmic style simulations.** "Apple-style"
++//! and "Sony-style" describe tuning targets (clean/focused vs. wide/ambient);
++//! they do not use, embed, or derive from Apple's or Sony's proprietary or
++//! trademarked spatial-audio data, impulse responses, or code, and they are
++//! not endorsed by or affiliated with those companies.
++//!
++//! The model is a pair of virtual loudspeakers at ±θ around the listener. Each
++//! input channel reaches both ears:
++//!
++//! 1. **Ipsilateral path** — direct, no delay, flat gain.
++//! 2. **Contralateral path** — delayed by the profile's ITD (Woodworth's
++//!    spherical-head approximation, so it grows with the speaker angle) and
++//!    low-passed by a two-pole head-shadow filter whose cutoff falls as the
++//!    angle opens up (ILD / high-frequency head shadow).
++//! 3. **Pinna / ear-canal colouration** — a short cascade of RBJ biquad
++//!    shelves and peaks per ear (presence lift, ear-canal notch).
++//! 4. **Early reflections** — a handful of damped, fractionally delayed taps
++//!    alternating between same-side and cross-side images; the wet mix and tap
++//!    levels set how spacious the profile feels.
++//! 5. **Bass management** — the low band is summed to mono and added to the
++//!    wet path, so sub-bass stays centred and the low end can be weighted per
++//!    profile (in the spirit of a bass-managed spatial renderer).
++//! 6. **Dry / wet mix** followed by a smooth, memoryless soft limiter
++//!    (transparent below 0.75, ceiling 0.98).
++//!
++//! The chain is symmetric by construction: the left and right ear processes
++//! are the same, only the input channel feeding them is swapped. ITD is
++//! implemented as a fractional delay read from a shared ring history, so it is
++//! sample-rate correct after `rebind_sample_rate`.
++//!
++//! Real-time contract: the only allocations happen in `new` and (when the
++//! capacity changes) `rebind_sample_rate`. `process` is deterministic,
++//! allocation-free, f32, and works in place on interleaved stereo buffers.
++//! Non-stereo buffers are left untouched, matching `Crossfeed`.
++
++use std::f32::consts::{PI, TAU};
++
++/// Longest delay any profile may read from the ring history (ms). The longest
++/// tap is the Sony reflection at 27.1 ms, comfortably inside this window.
++const RING_MS: f32 = 40.0;
++/// Maximum number of pinna biquad sections in a profile.
++const MAX_BIQUADS: usize = 4;
++/// Maximum number of early-reflection taps per ear.
++const MAX_REFLECTION_TAPS: usize = 4;
++/// Soft limiter: linear below this level, smoothly compressed above it.
++const LIMIT_KNEE: f32 = 0.75;
++/// Soft limiter asymptote; the limiter output never reaches this value.
++const LIMIT_CEILING: f32 = 0.98;
++
++/// Spatial renderer tuning profile.
++///
++/// The numeric mapping lives in [`crate::audio::crossfeed::CrossfeedLevel`]
++/// (4 = Apple, 5 = Sony, 6 = Studio).
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum SpatialProfile {
++    /// Clean, focused, moderate width with a clear top end.
++    Apple,
++    /// Wider, fuller and more ambient, with a weightier low end.
++    Sony,
++    /// Studio-neutral reference: minimal colouration, gentle width.
++    Studio,
++}
++
++#[derive(Debug, Clone, Copy)]
++enum BiquadKind {
++    LowShelf,
++    Peak,
++    HighShelf,
++}
++
++#[derive(Debug, Clone, Copy)]
++struct BiquadSpec {
++    kind: BiquadKind,
++    freq_hz: f32,
++    gain_db: f32,
++    q: f32,
++}
++
++const NO_BIQUAD: BiquadSpec = BiquadSpec {
++    kind: BiquadKind::Peak,
++    freq_hz: 1_000.0,
++    gain_db: 0.0,
++    q: 0.707,
++};
++
++const fn peak(freq_hz: f32, gain_db: f32, q: f32) -> BiquadSpec {
++    BiquadSpec {
++        kind: BiquadKind::Peak,
++        freq_hz,
++        gain_db,
++        q,
++    }
++}
++
++const fn high_shelf(freq_hz: f32, gain_db: f32, q: f32) -> BiquadSpec {
++    BiquadSpec {
++        kind: BiquadKind::HighShelf,
++        freq_hz,
++        gain_db,
++        q,
++    }
++}
++
++const fn low_shelf(freq_hz: f32, gain_db: f32, q: f32) -> BiquadSpec {
++    BiquadSpec {
++        kind: BiquadKind::LowShelf,
++        freq_hz,
++        gain_db,
++        q,
++    }
++}
++
++#[derive(Debug, Clone, Copy)]
++struct ReflectionSpec {
++    delay_ms: f32,
++    gain: f32,
++    /// `true`: the tap crosses to the opposite input channel (diffuse cue).
++    cross: bool,
++}
++
++const NO_REFLECTION: ReflectionSpec = ReflectionSpec {
++    delay_ms: 0.0,
++    gain: 0.0,
++    cross: false,
++};
++
++/// Static tuning table for one profile. Angles are the virtual speaker angle
++/// (degrees); ITD, head-shadow cutoff and contralateral gain are derived from
++/// it so the interaural differences stay physically coherent.
++#[derive(Debug, Clone, Copy)]
++struct ProfileSpec {
++    angle_deg: f32,
++    biquads: [BiquadSpec; MAX_BIQUADS],
++    biquad_count: usize,
++    reflections: [ReflectionSpec; MAX_REFLECTION_TAPS],
++    reflection_count: usize,
++    reflection_damp_hz: f32,
++    wet_mix: f32,
++    bass_crossover_hz: f32,
++    bass_gain_db: f32,
++}
++
++fn profile_spec(profile: SpatialProfile) -> ProfileSpec {
++    match profile {
++        SpatialProfile::Apple => ProfileSpec {
++            angle_deg: 30.0,
++            // Presence lift and an ear-canal notch: clear but not sharp.
++            biquads: [
++                peak(5_600.0, 2.0, 1.0),
++                high_shelf(10_000.0, 1.5, 0.707),
++                peak(8_800.0, -1.0, 2.4),
++                NO_BIQUAD,
++            ],
++            biquad_count: 3,
++            // Focused: two short, quiet reflections with tight damping.
++            reflections: [
++                ReflectionSpec {
++                    delay_ms: 7.3,
++                    gain: 0.060,
++                    cross: false,
++                },
++                ReflectionSpec {
++                    delay_ms: 11.1,
++                    gain: 0.042,
++                    cross: true,
++                },
++                NO_REFLECTION,
++                NO_REFLECTION,
++            ],
++            reflection_count: 2,
++            reflection_damp_hz: 6_000.0,
++            wet_mix: 0.80,
++            bass_crossover_hz: 170.0,
++            bass_gain_db: 1.0,
++        },
++        SpatialProfile::Sony => ProfileSpec {
++            angle_deg: 44.0,
++            // Thicker low mids, a broader presence region and a deeper notch.
++            biquads: [
++                low_shelf(140.0, 2.0, 0.707),
++                peak(2_600.0, 1.2, 0.9),
++                high_shelf(9_500.0, 2.0, 0.707),
++                peak(7_200.0, -1.8, 1.8),
++            ],
++            biquad_count: 4,
++            // Spacious: more taps, louder, darker and spread further out.
++            reflections: [
++                ReflectionSpec {
++                    delay_ms: 9.7,
++                    gain: 0.120,
++                    cross: false,
++                },
++                ReflectionSpec {
++                    delay_ms: 13.9,
++                    gain: 0.095,
++                    cross: true,
++                },
++                ReflectionSpec {
++                    delay_ms: 19.3,
++                    gain: 0.070,
++                    cross: false,
++                },
++                ReflectionSpec {
++                    delay_ms: 27.1,
++                    gain: 0.050,
++                    cross: true,
++                },
++            ],
++            reflection_count: 4,
++            reflection_damp_hz: 3_800.0,
++            wet_mix: 0.88,
++            bass_crossover_hz: 150.0,
++            bass_gain_db: 2.5,
++        },
++        SpatialProfile::Studio => ProfileSpec {
++            angle_deg: 18.0,
++            // Reference: only two very gentle tilts, no strong pinna peaks.
++            biquads: [
++                peak(6_500.0, 0.3, 1.2),
++                high_shelf(11_500.0, 0.5, 0.707),
++                NO_BIQUAD,
++                NO_BIQUAD,
++            ],
++            biquad_count: 2,
++            // Minimal ambience: two quiet, bright, short reflections.
++            reflections: [
++                ReflectionSpec {
++                    delay_ms: 5.3,
++                    gain: 0.035,
++                    cross: false,
++                },
++                ReflectionSpec {
++                    delay_ms: 9.9,
++                    gain: 0.022,
++                    cross: true,
++                },
++                NO_REFLECTION,
++                NO_REFLECTION,
++            ],
++            reflection_count: 2,
++            reflection_damp_hz: 8_000.0,
++            wet_mix: 0.62,
++            bass_crossover_hz: 200.0,
++            bass_gain_db: 0.0,
++        },
++    }
++}
++
++/// Woodworth's spherical-head ITD approximation in milliseconds.
++fn woodworth_itd_ms(angle_deg: f32) -> f32 {
++    const HEAD_RADIUS_M: f32 = 0.0875;
++    const SPEED_OF_SOUND_MPS: f32 = 343.0;
++    let theta = angle_deg.to_radians();
++    (HEAD_RADIUS_M / SPEED_OF_SOUND_MPS) * (theta + theta.sin()) * 1_000.0
++}
++
++#[inline]
++fn db_to_gain(db: f32) -> f32 {
++    10.0f32.powf(db / 20.0)
++}
++
++/// One-pole low-pass smoothing coefficient for cutoff `freq_hz`.
++#[inline]
++fn one_pole_alpha(freq_hz: f32, sample_rate: f32) -> f32 {
++    1.0 - (-TAU * freq_hz / sample_rate).exp()
++}
++
++/// Normalised biquad coefficients (RBJ cookbook), denominator `1 + a1 z^-1 + a2 z^-2`.
++#[derive(Debug, Clone, Copy)]
++struct BiquadCoeffs {
++    b0: f32,
++    b1: f32,
++    b2: f32,
++    a1: f32,
++    a2: f32,
++}
++
++impl BiquadCoeffs {
++    const IDENTITY: Self = Self {
++        b0: 1.0,
++        b1: 0.0,
++        b2: 0.0,
++        a1: 0.0,
++        a2: 0.0,
++    };
++
++    fn from_spec(spec: BiquadSpec, sample_rate: f32) -> Self {
++        let sr = sample_rate.max(8_000.0);
++        let freq = spec.freq_hz.clamp(10.0, sr * 0.45);
++        let gain_db = spec.gain_db.clamp(-12.0, 12.0);
++        let q = spec.q.max(0.1);
++        let a = 10.0f32.powf(gain_db / 40.0);
++        let w0 = 2.0 * PI * freq / sr;
++        let (sin_w0, cos_w0) = w0.sin_cos();
++        // Q-based shelf slope: alpha = sin(w0) / (2Q).
++        let alpha = sin_w0 / (2.0 * q);
++
++        let (b0, b1, b2, a0, a1, a2) = match spec.kind {
++            BiquadKind::Peak => {
++                let alpha_a = alpha * a;
++                let alpha_over_a = alpha / a;
++                (
++                    1.0 + alpha_a,
++                    -2.0 * cos_w0,
++                    1.0 - alpha_a,
++                    1.0 + alpha_over_a,
++                    -2.0 * cos_w0,
++                    1.0 - alpha_over_a,
++                )
++            }
++            BiquadKind::LowShelf => {
++                let two_sqrt_a_alpha = 2.0 * a.sqrt() * alpha;
++                (
++                    a * ((a + 1.0) - (a - 1.0) * cos_w0 + two_sqrt_a_alpha),
++                    2.0 * a * ((a - 1.0) - (a + 1.0) * cos_w0),
++                    a * ((a + 1.0) - (a - 1.0) * cos_w0 - two_sqrt_a_alpha),
++                    (a + 1.0) + (a - 1.0) * cos_w0 + two_sqrt_a_alpha,
++                    -2.0 * ((a - 1.0) + (a + 1.0) * cos_w0),
++                    (a + 1.0) + (a - 1.0) * cos_w0 - two_sqrt_a_alpha,
++                )
++            }
++            BiquadKind::HighShelf => {
++                let two_sqrt_a_alpha = 2.0 * a.sqrt() * alpha;
++                (
++                    a * ((a + 1.0) + (a - 1.0) * cos_w0 + two_sqrt_a_alpha),
++                    -2.0 * a * ((a - 1.0) + (a + 1.0) * cos_w0),
++                    a * ((a + 1.0) + (a - 1.0) * cos_w0 - two_sqrt_a_alpha),
++                    (a + 1.0) - (a - 1.0) * cos_w0 + two_sqrt_a_alpha,
++                    2.0 * ((a - 1.0) - (a + 1.0) * cos_w0),
++                    (a + 1.0) - (a - 1.0) * cos_w0 - two_sqrt_a_alpha,
++                )
++            }
++        };
++
++        let inv_a0 = 1.0 / a0;
++        Self {
++            b0: b0 * inv_a0,
++            b1: b1 * inv_a0,
++            b2: b2 * inv_a0,
++            a1: a1 * inv_a0,
++            a2: a2 * inv_a0,
++        }
++    }
++}
++
++#[derive(Debug, Clone, Copy, Default)]
++struct BiquadState {
++    z1: f32,
++    z2: f32,
++}
++
++/// Transposed direct form II.
++#[inline]
++fn apply_biquad(c: &BiquadCoeffs, s: &mut BiquadState, x: f32) -> f32 {
++    let y = c.b0 * x + s.z1;
++    s.z1 = c.b1 * x - c.a1 * y + s.z2;
++    s.z2 = c.b2 * x - c.a2 * y;
++    y
++}
++
++/// All coefficients and per-sample gains for one profile at one sample rate.
++/// Computed on the command thread (allocate-free, plain `Copy` data).
++#[derive(Debug, Clone, Copy)]
++struct SpatialParams {
++    itd_samples: f32,
++    contra_alpha: f32,
++    ipsi_gain: f32,
++    contra_gain: f32,
++    reflection_delays: [f32; MAX_REFLECTION_TAPS],
++    reflection_gains: [f32; MAX_REFLECTION_TAPS],
++    reflection_cross: [bool; MAX_REFLECTION_TAPS],
++    reflection_count: usize,
++    reflection_damp_alpha: f32,
++    bass_alpha: f32,
++    bass_gain: f32,
++    wet_mix: f32,
++    wet_high_norm: f32,
++    biquads: [BiquadCoeffs; MAX_BIQUADS],
++    biquad_count: usize,
++}
++
++impl SpatialParams {
++    fn for_profile(profile: SpatialProfile, sample_rate: u32) -> Self {
++        let spec = profile_spec(profile);
++        let sr = (sample_rate as f32).max(8_000.0);
++        let angle = spec.angle_deg.max(0.0);
++
++        // ITD and head shadow both follow the virtual speaker angle.
++        let itd_samples = woodworth_itd_ms(angle) * 0.001 * sr;
++        let contra_cutoff = (8_500.0 - 125.0 * angle)
++            .clamp(1_500.0, 12_000.0)
++            .min(sr * 0.45);
++        let contra_alpha = one_pole_alpha(contra_cutoff, sr);
++        let contra_gain = db_to_gain(-(2.0 + 0.07 * angle));
++        let ipsi_gain = 1.0f32;
++
++        let mut reflection_delays = [0.0f32; MAX_REFLECTION_TAPS];
++        let mut reflection_gains = [0.0f32; MAX_REFLECTION_TAPS];
++        let mut reflection_cross = [false; MAX_REFLECTION_TAPS];
++        let mut reflection_sum = 0.0f32;
++        let reflection_count = spec.reflection_count.min(MAX_REFLECTION_TAPS);
++        for (i, tap) in spec.reflections[..reflection_count].iter().enumerate() {
++            reflection_delays[i] = tap.delay_ms.max(0.0) * 0.001 * sr;
++            reflection_gains[i] = tap.gain.max(0.0);
++            reflection_cross[i] = tap.cross;
++            reflection_sum += tap.gain.max(0.0);
++        }
++
++        let biquad_count = spec.biquad_count.min(MAX_BIQUADS);
++        let mut biquads = [BiquadCoeffs::IDENTITY; MAX_BIQUADS];
++        for (i, slot) in biquads.iter_mut().enumerate().take(biquad_count) {
++            *slot = BiquadCoeffs::from_spec(spec.biquads[i], sr);
++        }
++
++        // Conservative level match for a fully correlated (mono) signal:
++        // direct + head-shadowed opposite + all reflection taps sum to unity.
++        let wet_high_norm = 1.0 / (ipsi_gain + contra_gain + reflection_sum);
++
++        let bass_alpha = one_pole_alpha(spec.bass_crossover_hz.clamp(20.0, sr * 0.45), sr);
++        let reflection_damp_alpha =
++            one_pole_alpha(spec.reflection_damp_hz.clamp(500.0, sr * 0.45), sr);
++        let wet_mix = spec.wet_mix.clamp(0.0, 1.0);
++
++        Self {
++            itd_samples,
++            contra_alpha,
++            ipsi_gain,
++            contra_gain,
++            reflection_delays,
++            reflection_gains,
++            reflection_cross,
++            reflection_count,
++            reflection_damp_alpha,
++            bass_alpha,
++            bass_gain: db_to_gain(spec.bass_gain_db),
++            wet_mix,
++            wet_high_norm,
++            biquads,
++            biquad_count,
++        }
++    }
++}
++
++/// Ring capacity (power of two) that can hold all delays for `sample_rate`.
++fn ring_capacity(sample_rate: u32) -> usize {
++    let frames = ((RING_MS / 1_000.0) * sample_rate.max(1) as f32).ceil() as usize + 4;
++    frames.next_power_of_two().max(64)
++}
++
++/// Read the history sample `delay_samples` frames before `write_idx`, linearly
++/// interpolating between the two neighbouring frames for fractional delays.
++#[inline]
++fn read_delayed(ring: &[f32], mask: usize, write_idx: usize, delay_samples: f32) -> f32 {
++    let delay = delay_samples.max(0.0);
++    let whole = delay as usize;
++    let frac = delay - whole as f32;
++    let p0 = write_idx.wrapping_sub(whole) & mask;
++    let p1 = p0.wrapping_sub(1) & mask;
++    let a = ring[p0];
++    a + (ring[p1] - a) * frac
++}
++
++/// Smooth memoryless ceiling: transparent below [`LIMIT_KNEE`], asymptotic to
++/// [`LIMIT_CEILING`]. Non-finite samples are dropped rather than propagated.
++#[inline]
++fn soft_limit(x: f32) -> f32 {
++    if !x.is_finite() {
++        return 0.0;
++    }
++    let magnitude = x.abs();
++    if magnitude <= LIMIT_KNEE {
++        return x;
++    }
++    let shaped = LIMIT_KNEE
++        + (LIMIT_CEILING - LIMIT_KNEE)
++            * ((magnitude - LIMIT_KNEE) / (LIMIT_CEILING - LIMIT_KNEE)).tanh();
++    shaped.copysign(x)
++}
++
++/// Real-time stereo → binaural renderer for one [`SpatialProfile`].
++///
++/// Delay lines and all state are owned here. Buffers are allocated only in
++/// [`SpatialRenderer::new`] and [`SpatialRenderer::rebind_sample_rate`];
++/// [`SpatialRenderer::process`] never allocates.
++#[derive(Debug)]
++pub struct SpatialRenderer {
++    sample_rate: u32,
++    profile: SpatialProfile,
++    active: bool,
++    params: SpatialParams,
++    ring_l: Vec<f32>,
++    ring_r: Vec<f32>,
++    ring_mask: usize,
++    write_idx: usize,
++    // Two cascaded one-pole states for the contralateral head shadow, per ear.
++    hs_l: [f32; 2],
++    hs_r: [f32; 2],
++    // One-pole damping for the early reflections, per ear.
++    refl_lp_l: f32,
++    refl_lp_r: f32,
++    // One-pole low-band split, per input channel.
++    bass_lp_l: f32,
++    bass_lp_r: f32,
++    // Pinna / ear-canal biquad states, per ear.
++    biquad_l: [BiquadState; MAX_BIQUADS],
++    biquad_r: [BiquadState; MAX_BIQUADS],
++}
++
++impl SpatialRenderer {
++    /// Build a renderer for `profile`. Allocates the shared delay ring once.
++    pub fn new(sample_rate: u32, profile: SpatialProfile) -> Self {
++        let capacity = ring_capacity(sample_rate);
++        Self {
++            sample_rate,
++            profile,
++            active: true,
++            params: SpatialParams::for_profile(profile, sample_rate),
++            ring_l: vec![0.0; capacity],
++            ring_r: vec![0.0; capacity],
++            ring_mask: capacity - 1,
++            write_idx: 0,
++            hs_l: [0.0; 2],
++            hs_r: [0.0; 2],
++            refl_lp_l: 0.0,
++            refl_lp_r: 0.0,
++            bass_lp_l: 0.0,
++            bass_lp_r: 0.0,
++            biquad_l: [BiquadState::default(); MAX_BIQUADS],
++            biquad_r: [BiquadState::default(); MAX_BIQUADS],
++        }
++    }
++
++    pub fn profile(&self) -> SpatialProfile {
++        self.profile
++    }
++
++    pub fn is_active(&self) -> bool {
++        self.active
++    }
++
++    /// Configure `profile` from a clean state and enable rendering.
++    /// Called from the command thread; never allocates.
++    pub fn set_profile(&mut self, profile: SpatialProfile) {
++        self.profile = profile;
++        self.params = SpatialParams::for_profile(profile, self.sample_rate);
++        self.active = true;
++        self.reset();
++    }
++
++    /// Stop rendering and wipe all state (switch back to BS2B / Off).
++    pub fn deactivate(&mut self) {
++        if self.active {
++            self.reset();
++        }
++        self.active = false;
++    }
++
++    /// Recompute delays/coefficients for a new sample rate and reset state.
++    /// Reallocates the ring only if its capacity has to change.
++    pub fn rebind_sample_rate(&mut self, sample_rate: u32) {
++        self.sample_rate = sample_rate;
++        self.params = SpatialParams::for_profile(self.profile, sample_rate);
++        let capacity = ring_capacity(sample_rate);
++        if self.ring_l.len() != capacity {
++            self.ring_l = vec![0.0; capacity];
++            self.ring_r = vec![0.0; capacity];
++        }
++        self.ring_mask = capacity - 1;
++        self.reset();
++    }
++
++    /// Clear every delay line and filter state without changing the profile.
++    pub fn reset(&mut self) {
++        self.ring_l.fill(0.0);
++        self.ring_r.fill(0.0);
++        self.write_idx = 0;
++        self.hs_l = [0.0; 2];
++        self.hs_r = [0.0; 2];
++        self.refl_lp_l = 0.0;
++        self.refl_lp_r = 0.0;
++        self.bass_lp_l = 0.0;
++        self.bass_lp_r = 0.0;
++        self.biquad_l = [BiquadState::default(); MAX_BIQUADS];
++        self.biquad_r = [BiquadState::default(); MAX_BIQUADS];
++    }
++
++    /// Render interleaved stereo in place. Allocation-free and deterministic.
++    /// No-op when inactive or when the buffer is not stereo.
++    pub fn process(&mut self, buf: &mut [f32], channels: usize) {
++        if channels != 2 || !self.active {
++            return;
++        }
++        let p = self.params;
++        let mask = self.ring_mask;
++        let dry_mix = 1.0 - p.wet_mix;
++
++        let mut write_idx = self.write_idx;
++        let mut hs_l = self.hs_l;
++        let mut hs_r = self.hs_r;
++        let mut refl_lp_l = self.refl_lp_l;
++        let mut refl_lp_r = self.refl_lp_r;
++        let mut bass_lp_l = self.bass_lp_l;
++        let mut bass_lp_r = self.bass_lp_r;
++        let mut biquad_l = self.biquad_l;
++        let mut biquad_r = self.biquad_r;
++        let ring_l = &mut self.ring_l;
++        let ring_r = &mut self.ring_r;
++
++        for frame in buf.chunks_exact_mut(2) {
++            let in_l = frame[0];
++            let in_r = frame[1];
++
++            // Bass management: low band is summed to mono for the wet path,
++            // while the binaural chain only carries the high band.
++            bass_lp_l += p.bass_alpha * (in_l - bass_lp_l);
++            bass_lp_r += p.bass_alpha * (in_r - bass_lp_r);
++            let high_l = in_l - bass_lp_l;
++            let high_r = in_r - bass_lp_r;
++            let bass = 0.5 * (bass_lp_l + bass_lp_r) * p.bass_gain;
++
++            ring_l[write_idx] = high_l;
++            ring_r[write_idx] = high_r;
++
++            // Contralateral arrival: delayed (ITD) and dulled by the head.
++            let contra_l = read_delayed(ring_r, mask, write_idx, p.itd_samples);
++            let contra_r = read_delayed(ring_l, mask, write_idx, p.itd_samples);
++            hs_l[0] += p.contra_alpha * (contra_l - hs_l[0]);
++            hs_l[1] += p.contra_alpha * (hs_l[0] - hs_l[1]);
++            hs_r[0] += p.contra_alpha * (contra_r - hs_r[0]);
++            hs_r[1] += p.contra_alpha * (hs_r[0] - hs_r[1]);
++
++            let mut ear_l = p.ipsi_gain * high_l + p.contra_gain * hs_l[1];
++            let mut ear_r = p.ipsi_gain * high_r + p.contra_gain * hs_r[1];
++
++            // Early reflections: same set of damped, delayed images reaches
++            // both ears, alternating between same-side and cross-side taps.
++            let mut refl_l = 0.0f32;
++            let mut refl_r = 0.0f32;
++            for i in 0..p.reflection_count {
++                let delay = p.reflection_delays[i];
++                let gain = p.reflection_gains[i];
++                if p.reflection_cross[i] {
++                    refl_l += gain * read_delayed(ring_r, mask, write_idx, delay);
++                    refl_r += gain * read_delayed(ring_l, mask, write_idx, delay);
++                } else {
++                    refl_l += gain * read_delayed(ring_l, mask, write_idx, delay);
++                    refl_r += gain * read_delayed(ring_r, mask, write_idx, delay);
++                }
++            }
++            refl_lp_l += p.reflection_damp_alpha * (refl_l - refl_lp_l);
++            refl_lp_r += p.reflection_damp_alpha * (refl_r - refl_lp_r);
++            ear_l += refl_lp_l;
++            ear_r += refl_lp_r;
++
++            // Pinna / ear-canal colouration.
++            for i in 0..p.biquad_count {
++                ear_l = apply_biquad(&p.biquads[i], &mut biquad_l[i], ear_l);
++                ear_r = apply_biquad(&p.biquads[i], &mut biquad_r[i], ear_r);
++            }
++
++            let wet_l = ear_l * p.wet_high_norm + bass;
++            let wet_r = ear_r * p.wet_high_norm + bass;
++            let out_l = in_l * dry_mix + wet_l * p.wet_mix;
++            let out_r = in_r * dry_mix + wet_r * p.wet_mix;
++
++            frame[0] = soft_limit(out_l);
++            frame[1] = soft_limit(out_r);
++            write_idx = (write_idx + 1) & mask;
++        }
++
++        self.write_idx = write_idx;
++        self.hs_l = hs_l;
++        self.hs_r = hs_r;
++        self.refl_lp_l = refl_lp_l;
++        self.refl_lp_r = refl_lp_r;
++        self.bass_lp_l = bass_lp_l;
++        self.bass_lp_r = bass_lp_r;
++        self.biquad_l = biquad_l;
++        self.biquad_r = biquad_r;
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    const SR: u32 = 48_000;
++    const PROFILES: [SpatialProfile; 3] = [
++        SpatialProfile::Apple,
++        SpatialProfile::Sony,
++        SpatialProfile::Studio,
++    ];
++
++    fn stereo_tone(frames: usize, left_hz: f32, right_hz: f32, amp: f32) -> Vec<f32> {
++        let mut buf = vec![0.0f32; frames * 2];
++        for (i, frame) in buf.chunks_exact_mut(2).enumerate() {
++            let t = i as f32 / SR as f32;
++            frame[0] = amp * (TAU * left_hz * t).sin();
++            frame[1] = amp * (TAU * right_hz * t + 0.4).sin();
++        }
++        buf
++    }
++
++    fn render(profile: SpatialProfile, input: &[f32]) -> Vec<f32> {
++        let mut renderer = SpatialRenderer::new(SR, profile);
++        let mut buf = input.to_vec();
++        renderer.process(&mut buf, 2);
++        buf
++    }
++
++    fn rms(buf: &[f32]) -> f32 {
++        (buf.iter().map(|&x| x * x).sum::<f32>() / buf.len().max(1) as f32).sqrt()
++    }
++
++    fn rms_diff(a: &[f32], b: &[f32]) -> f32 {
++        let diff: Vec<f32> = a.iter().zip(b).map(|(x, y)| x - y).collect();
++        rms(&diff)
++    }
++
++    #[test]
++    fn silence_stays_silent_for_every_profile() {
++        for profile in PROFILES {
++            let mut renderer = SpatialRenderer::new(SR, profile);
++            let mut buf = vec![0.0f32; 8_192];
++            renderer.process(&mut buf, 2);
++            assert!(
++                buf.iter().all(|&x| x == 0.0),
++                "{profile:?} produced noise from a silent buffer"
++            );
++        }
++    }
++
++    #[test]
++    fn hot_stereo_signal_stays_finite_and_bounded() {
++        let frames = SR as usize; // one second
++        let mut input = vec![0.0f32; frames * 2];
++        for (i, frame) in input.chunks_exact_mut(2).enumerate() {
++            let t = i as f32 / SR as f32;
++            frame[0] = 0.95 * (TAU * 997.0 * t).sin();
++            frame[1] = 0.95 * (TAU * 1_511.0 * t + 0.4).sin() + 0.05 * (TAU * 83.0 * t).sin();
++        }
++
++        for profile in PROFILES {
++            let mut buf = input.clone();
++            let mut renderer = SpatialRenderer::new(SR, profile);
++            renderer.process(&mut buf, 2);
++            assert!(
++                buf.iter().all(|x| x.is_finite()),
++                "{profile:?} went non-finite"
++            );
++            let peak = buf.iter().fold(0.0f32, |m, &x| m.max(x.abs()));
++            assert!(
++                peak <= 0.98 + 1e-6,
++                "{profile:?} peak {peak} exceeds the soft limiter ceiling"
++            );
++            let level = rms(&buf);
++            assert!(
++                (0.05..=1.0).contains(&level),
++                "{profile:?} output RMS {level} is out of a sane range"
++            );
++        }
++    }
++
++    #[test]
++    fn apple_sony_and_studio_are_distinguishable() {
++        let input = stereo_tone(8_192, 440.0, 660.0, 0.35);
++        let apple = render(SpatialProfile::Apple, &input);
++        let sony = render(SpatialProfile::Sony, &input);
++        let studio = render(SpatialProfile::Studio, &input);
++
++        let apple_sony = rms_diff(&apple, &sony);
++        let apple_studio = rms_diff(&apple, &studio);
++        let sony_studio = rms_diff(&sony, &studio);
++        assert!(
++            apple_sony > 0.01,
++            "Apple and Sony outputs are too similar: {apple_sony}"
++        );
++        assert!(
++            apple_studio > 0.005,
++            "Apple and Studio outputs are too similar: {apple_studio}"
++        );
++        assert!(
++            sony_studio > 0.01,
++            "Sony and Studio outputs are too similar: {sony_studio}"
++        );
++        // Every profile stays close to the input level (no wild boost).
++        for (name, out) in [("Apple", &apple), ("Sony", &sony), ("Studio", &studio)] {
++            let level = rms(out);
++            let input_level = rms(&input);
++            assert!(
++                (0.5..=1.5).contains(&(level / input_level)),
++                "{name} RMS changed too much: {level} vs {input_level}"
++            );
++        }
++    }
++
++    #[test]
++    fn mono_input_produces_identical_channels() {
++        for profile in PROFILES {
++            let mut buf = stereo_tone(4_096, 523.25, 523.25, 0.4);
++            // Make L == R exactly (the helper's right channel has a phase offset).
++            for frame in buf.chunks_exact_mut(2) {
++                frame[1] = frame[0];
++            }
++            let mut renderer = SpatialRenderer::new(SR, profile);
++            renderer.process(&mut buf, 2);
++            for (i, frame) in buf.chunks_exact(2).enumerate() {
++                assert_eq!(
++                    frame[0], frame[1],
++                    "{profile:?} broke channel symmetry at frame {i}"
++                );
++            }
++        }
++    }
++
++    #[test]
++    fn swapping_left_and_right_swaps_the_outputs() {
++        // Build a clearly asymmetric input: left is a 440 Hz tone, right a
++        // 1.32 kHz tone plus a DC offset.
++        let mut left = vec![0.0f32; 4_096 * 2];
++        for (i, frame) in left.chunks_exact_mut(2).enumerate() {
++            let t = i as f32 / SR as f32;
++            frame[0] = 0.4 * (TAU * 440.0 * t).sin();
++            frame[1] = 0.25 * (TAU * 1_320.0 * t + 0.7).sin() + 0.05;
++        }
++        let mut swapped = left.clone();
++        for frame in swapped.chunks_exact_mut(2) {
++            frame.swap(0, 1);
++        }
++
++        for profile in PROFILES {
++            let out_lr = render(profile, &left);
++            let out_rl = render(profile, &swapped);
++            for (i, (a, b)) in out_lr
++                .chunks_exact(2)
++                .zip(out_rl.chunks_exact(2))
++                .enumerate()
++            {
++                assert!(
++                    (a[0] - b[1]).abs() <= 1e-6 && (a[1] - b[0]).abs() <= 1e-6,
++                    "{profile:?} is not left/right symmetric at frame {i}: {a:?} vs {b:?}"
++                );
++            }
++        }
++    }
++
++    #[test]
++    fn left_only_impulse_shows_the_interaural_time_difference() {
++        let frames = 2_048;
++        let mut input = vec![0.0f32; frames * 2];
++        input[0] = 1.0; // left channel only
++
++        let mut onsets = Vec::new();
++        for (profile, minimum_itd) in [
++            (SpatialProfile::Studio, 6usize),
++            (SpatialProfile::Apple, 11),
++            (SpatialProfile::Sony, 16),
++        ] {
++            let mut renderer = SpatialRenderer::new(SR, profile);
++            let expected_delay = renderer.params.itd_samples.floor() as usize;
++            let mut out = input.clone();
++            renderer.process(&mut out, 2);
++
++            let first_left = out
++                .chunks_exact(2)
++                .position(|f| f[0].abs() > 0.0)
++                .expect("left ear receives the direct path");
++            // The mono bass channel is non-directional and reaches both ears
++            // immediately, so the contralateral onset is measured above that
++            // low-frequency floor (an impulse's low band stays around 0.01).
++            // The high-band arrival then lands within a sample of floor(ITD)
++            // once the head-shadow filter's own group delay is accounted for.
++            let first_right = out
++                .chunks_exact(2)
++                .position(|f| f[1].abs() > 0.02)
++                .expect("right ear receives the delayed path");
++
++            assert_eq!(first_left, 0, "{profile:?}: direct path must be immediate");
++            assert!(
++                first_right.abs_diff(expected_delay) <= 1,
++                "{profile:?}: contralateral onset {first_right} should match ITD {expected_delay}"
++            );
++            assert!(
++                first_right >= minimum_itd,
++                "{profile:?}: ITD {first_right} samples is too short"
++            );
++            // The impulse reaches the right ear later and weaker than the left.
++            let left_peak = out.chunks_exact(2).map(|f| f[0].abs()).fold(0.0, f32::max);
++            let right_peak = out.chunks_exact(2).map(|f| f[1].abs()).fold(0.0, f32::max);
++            assert!(
++                left_peak > 0.0 && left_peak > right_peak,
++                "{profile:?}: ILD missing"
++            );
++            onsets.push(first_right);
++        }
++        // Studio < Apple < Sony, matching the virtual source angle.
++        assert!(
++            onsets[0] < onsets[1] && onsets[1] < onsets[2],
++            "onsets {onsets:?}"
++        );
++    }
++
++    #[test]
++    fn sony_is_wider_than_apple_and_studio() {
++        // Wider virtual angle → longer ITD, more high-frequency head shadow and
++        // more late (reflection) energy.
++        let itd = |profile| SpatialRenderer::new(SR, profile).params.itd_samples;
++        assert!(itd(SpatialProfile::Sony) > itd(SpatialProfile::Apple));
++        assert!(itd(SpatialProfile::Apple) > itd(SpatialProfile::Studio));
++
++        let frames = 4_096; // ~85 ms
++        let mut input = vec![0.0f32; frames * 2];
++        input[0] = 0.5;
++        input[1] = 0.5;
++        let tail_energy = |profile: SpatialProfile| {
++            let out = render(profile, &input);
++            // Skip the direct arrival and the longest ITD (2 ms ≈ 96 frames).
++            out.chunks_exact(2)
++                .skip(96)
++                .map(|f| f[0] * f[0] + f[1] * f[1])
++                .sum::<f32>()
++        };
++        let apple = tail_energy(SpatialProfile::Apple);
++        let sony = tail_energy(SpatialProfile::Sony);
++        let studio = tail_energy(SpatialProfile::Studio);
++        assert!(
++            sony > apple,
++            "Sony tail {sony} should exceed Apple tail {apple}"
++        );
++        assert!(
++            apple > studio,
++            "Apple tail {apple} should exceed Studio tail {studio}"
++        );
++    }
++
++    #[test]
++    fn sony_has_a_fuller_low_end_than_apple_and_studio() {
++        let frames = SR as usize / 2; // 0.5 s
++        let mut input = vec![0.0f32; frames * 2];
++        for (i, frame) in input.chunks_exact_mut(2).enumerate() {
++            let s = 0.25 * (TAU * 70.0 * i as f32 / SR as f32).sin();
++            frame[0] = s;
++            frame[1] = s;
++        }
++        let steady_rms = |profile: SpatialProfile| {
++            let out = render(profile, &input);
++            rms(&out[out.len() / 2..])
++        };
++        let apple = steady_rms(SpatialProfile::Apple);
++        let sony = steady_rms(SpatialProfile::Sony);
++        let studio = steady_rms(SpatialProfile::Studio);
++        assert!(sony > apple * 1.05, "Sony bass {sony} vs Apple {apple}");
++        assert!(
++            apple > studio * 1.02,
++            "Apple bass {apple} vs Studio {studio}"
++        );
++    }
++
++    #[test]
++    fn sample_rate_rebind_matches_a_fresh_renderer() {
++        let mut renderer = SpatialRenderer::new(48_000, SpatialProfile::Sony);
++        let old_itd = renderer.params.itd_samples;
++
++        // Dirty every state with loud content at the old rate.
++        let mut loud = vec![0.9f32; 2_048 * 2];
++        renderer.process(&mut loud, 2);
++
++        renderer.rebind_sample_rate(96_000);
++        assert!(renderer.is_active());
++        assert_eq!(renderer.profile(), SpatialProfile::Sony);
++
++        let new_itd = renderer.params.itd_samples;
++        assert!(
++            (new_itd / old_itd - 2.0).abs() < 1e-3,
++            "ITD must scale with sample rate: {old_itd} → {new_itd}"
++        );
++
++        // Same signal at 96 kHz, rendered by the rebound and by a fresh instance.
++        let mut input = vec![0.0f32; 4_096 * 2];
++        for (i, frame) in input.chunks_exact_mut(2).enumerate() {
++            let t = i as f32 / 96_000.0;
++            frame[0] = 0.35 * (TAU * 440.0 * t).sin();
++            frame[1] = 0.3 * (TAU * 660.0 * t + 0.4).sin();
++        }
++        let mut rebound = input.clone();
++        renderer.process(&mut rebound, 2);
++
++        let mut fresh = SpatialRenderer::new(96_000, SpatialProfile::Sony);
++        let mut expected = input.clone();
++        fresh.process(&mut expected, 2);
++
++        for (i, (a, b)) in rebound.iter().zip(&expected).enumerate() {
++            assert!(
++                (a - b).abs() <= 1e-6,
++                "rebind did not reset/recompute cleanly at sample {i}: {a} vs {b}"
++            );
++        }
++    }
++
++    #[test]
++    fn reset_clears_state_and_the_old_tail() {
++        let mut renderer = SpatialRenderer::new(SR, SpatialProfile::Apple);
++        let mut loud = vec![0.0f32; 2_048 * 2];
++        for (i, frame) in loud.chunks_exact_mut(2).enumerate() {
++            frame[0] = 0.8 * (TAU * 110.0 * i as f32 / SR as f32).sin();
++            frame[1] = -0.6;
++        }
++        renderer.process(&mut loud, 2);
++
++        renderer.reset();
++        let mut silence = vec![0.0f32; 2_048 * 2];
++        renderer.process(&mut silence, 2);
++        assert!(
++            silence.iter().all(|&x| x == 0.0),
++            "reset left residual state in the renderer"
++        );
++    }
++
++    #[test]
++    fn inactive_renderer_and_non_stereo_buffers_are_left_untouched() {
++        let mut renderer = SpatialRenderer::new(SR, SpatialProfile::Apple);
++        renderer.deactivate();
++        assert!(!renderer.is_active());
++        let mut stereo = vec![0.25f32; 128];
++        renderer.process(&mut stereo, 2);
++        assert!(stereo.iter().all(|&x| x == 0.25));
++
++        let mut mono = vec![0.1f32; 33];
++        let mut renderer = SpatialRenderer::new(SR, SpatialProfile::Apple);
++        renderer.process(&mut mono, 1);
++        assert!(mono.iter().all(|&x| x == 0.1));
++        // With a stereo buffer of odd length the trailing sample is untouched.
++        renderer.process(&mut mono, 2);
++        assert_eq!(mono[32], 0.1);
++        assert!(mono[..32].iter().all(|x| x.is_finite()));
++    }
++}

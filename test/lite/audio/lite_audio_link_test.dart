@@ -379,14 +379,81 @@ void main() {
       expect(link.config.fx, const LiteFxConfig());
       expect(
         storage.values['lite-audio-config'],
-        contains('"schemaVersion":3'),
+        contains('"schemaVersion":4'),
       );
       expect(
         storage.values['lite-audio-config'],
         contains('"thresholdDb":-18.0'),
       );
+      expect(
+        storage.values['lite-audio-config'],
+        contains('"spatialRenderer":0'),
+      );
     },
   );
+
+  test('rewrites a schema v3 config without spatial renderer as v4 off', () async {
+    final MemoryBasicSettingsPort storage = MemoryBasicSettingsPort(
+      values: <String, String>{
+        'lite-audio-config':
+            '{"schemaVersion":3,"engine":"lowLatency","extendedVolume":1.5}',
+      },
+    );
+    final LiteAudioLink link = LiteAudioLink(
+      audio: _Audio(),
+      storage: storage,
+      dsp: _Dsp(),
+      uac2: _Uac2(),
+      storageKey: 'lite-audio-config',
+    );
+    addTearDown(link.dispose);
+    await link.load();
+    expect(link.config.engine, LiteAudioEngine.lowLatency);
+    expect(link.config.spatialRenderer, LiteSpatialRenderer.off);
+    final String persisted = storage.values['lite-audio-config'] ?? '';
+    expect(persisted, contains('"schemaVersion":4'));
+    expect(persisted, contains('"spatialRenderer":0'));
+  });
+
+  test('spatial renderer reaches the DSP payload and persists on every change', () async {
+    final MemoryBasicSettingsPort storage = MemoryBasicSettingsPort();
+    final _Dsp dsp = _Dsp();
+    final LiteAudioLink link = LiteAudioLink(
+      audio: _Audio(),
+      storage: storage,
+      dsp: dsp,
+      uac2: _Uac2(),
+      storageKey: 'lite-audio-config',
+    );
+    addTearDown(link.dispose);
+    await link.load();
+    expect(dsp.payload?.spatialRenderer, LiteSpatialRenderer.off);
+    expect(dsp.payload?.enabled, isFalse);
+
+    expect(
+      await link.update(
+        link.config.copyWith(spatialRenderer: LiteSpatialRenderer.apple),
+      ),
+      isTrue,
+    );
+    expect(dsp.payload?.spatialRenderer, LiteSpatialRenderer.apple);
+    expect(dsp.payload?.enabled, isTrue);
+    expect(
+      dsp.payload?.requiresSession,
+      isTrue,
+    );
+    expect(storage.values['lite-audio-config'], contains('"spatialRenderer":4'));
+
+    expect(
+      await link.update(
+        link.config.copyWith(spatialRenderer: LiteSpatialRenderer.off),
+      ),
+      isTrue,
+    );
+    expect(dsp.payload?.spatialRenderer, LiteSpatialRenderer.off);
+    expect(dsp.payload?.enabled, isFalse);
+    expect(storage.values['lite-audio-config'], contains('"spatialRenderer":0'));
+  });
 
   test('continuous slider updates coalesce into one final commit', () async {
     final MemoryBasicSettingsPort storage = MemoryBasicSettingsPort();
